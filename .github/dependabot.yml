@@ -10,6 +10,9 @@ updates:
       # Remove this ignore once the Flutter pin is upgraded.
       - dependency-name: "pdfrx"
         versions: [">=3.0.0"]
+      # permission_handler 13 requires compileSdk 37; AGP 9.0.1 supports 36.
+      - dependency-name: "permission_handler"
+        versions: [">=13.0.0"]
     groups:
       pub:
         patterns: ["*"]
