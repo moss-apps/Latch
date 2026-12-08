@@ -618,10 +618,9 @@ class FileImportService {
       // Pick videos using file_picker for multiple selection
       final result = await AutoKillService.runSafe(() => FilePicker.pickFiles(
             type: FileType.video,
-            allowMultiple: true,
           ));
 
-      if (result == null || result.files.isEmpty) {
+      if (result.isEmpty) {
         return ImportResult(
           success: true,
           importedFiles: [],
@@ -629,13 +628,12 @@ class FileImportService {
         );
       }
 
-      debugPrint(
-          '[FileImport] Selected ${result.files.length} videos for import');
+      debugPrint('[FileImport] Selected ${result.length} videos for import');
 
       // Track assets to delete BEFORE importing
       List<AssetEntity> assetsToDelete = [];
       if (deleteOriginals) {
-        final fileNames = result.files.map((f) => f.name).toList();
+        final fileNames = result.map((f) => f.name).toList();
         debugPrint(
             '[FileImport] Looking for video assets to delete with names: $fileNames');
         assetsToDelete =
@@ -647,11 +645,11 @@ class FileImportService {
       // Convert to FileToVault list
       final filesToVault = <FileToVault>[];
       final fileSizesByPath = <String, int>{};
-      for (final file in result.files) {
+      for (final file in result) {
         if (file.path == null) continue;
 
         final mimeType = lookupMimeType(file.path!) ?? 'video/mp4';
-        fileSizesByPath[file.path!] = file.size;
+        fileSizesByPath[file.path!] = (await file.length()) ?? 0;
         filesToVault.add(FileToVault(
           sourcePath: file.path!,
           originalName: file.name,
@@ -946,10 +944,9 @@ class FileImportService {
       final result = await AutoKillService.runSafe(() => FilePicker.pickFiles(
             type: FileType.custom,
             allowedExtensions: supportedDocumentExtensions,
-            allowMultiple: true,
           ));
 
-      if (result == null || result.files.isEmpty) {
+      if (result.isEmpty) {
         return ImportResult(
           success: true,
           importedFiles: [],
@@ -962,7 +959,7 @@ class FileImportService {
 
       // Convert to FileToVault list
       final filesToVault = <FileToVault>[];
-      for (final file in result.files) {
+      for (final file in result) {
         if (file.path == null) continue;
 
         final mimeType =
@@ -1640,10 +1637,9 @@ class FileImportService {
       // Pick any files
       final result = await AutoKillService.runSafe(() => FilePicker.pickFiles(
             type: FileType.any,
-            allowMultiple: true,
           ));
 
-      if (result == null || result.files.isEmpty) {
+      if (result.isEmpty) {
         return ImportResult(
           success: true,
           importedFiles: [],
@@ -1658,7 +1654,7 @@ class FileImportService {
       // Convert to FileToVault list with auto-detected types
       final filesToVault = <FileToVault>[];
       final fileSizesByPath = <String, int>{};
-      for (final file in result.files) {
+      for (final file in result) {
         if (file.path == null) continue;
 
         final mimeType =
@@ -1675,7 +1671,7 @@ class FileImportService {
           encrypt: perFileConfig?.encrypt,
           encryptionAlgorithm: perFileConfig?.algorithm,
         ));
-        fileSizesByPath[file.path!] = file.size;
+        fileSizesByPath[file.path!] = (await file.length()) ?? 0;
 
         // Categorize for deletion
         if (type == VaultedFileType.image || type == VaultedFileType.video) {
@@ -1802,10 +1798,9 @@ class FileImportService {
       // Pick media files (images and videos)
       final result = await AutoKillService.runSafe(() => FilePicker.pickFiles(
             type: FileType.media,
-            allowMultiple: true,
           ));
 
-      if (result == null || result.files.isEmpty) {
+      if (result.isEmpty) {
         return ImportResult(
           success: true,
           importedFiles: [],
@@ -1814,12 +1809,12 @@ class FileImportService {
       }
 
       debugPrint(
-          '[FileImport] Selected ${result.files.length} media files for import');
+          '[FileImport] Selected ${result.length} media files for import');
 
       // Track assets to delete BEFORE importing
       List<AssetEntity> assetsToDelete = [];
       if (deleteOriginals) {
-        final fileNames = result.files.map((f) => f.name).toList();
+        final fileNames = result.map((f) => f.name).toList();
         debugPrint(
             '[FileImport] Looking for media assets to delete with names: $fileNames');
         assetsToDelete =
@@ -1831,14 +1826,14 @@ class FileImportService {
       // Convert to FileToVault list
       final filesToVault = <FileToVault>[];
       final fileSizesByPath = <String, int>{};
-      for (final file in result.files) {
+      for (final file in result) {
         if (file.path == null) continue;
 
         final mimeType =
             lookupMimeType(file.path!) ?? 'application/octet-stream';
         final type = getFileTypeFromMime(mimeType);
 
-        fileSizesByPath[file.path!] = file.size;
+        fileSizesByPath[file.path!] = (await file.length()) ?? 0;
         filesToVault.add(FileToVault(
           sourcePath: file.path!,
           originalName: file.name,

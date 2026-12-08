@@ -230,17 +230,16 @@ class GalleryImportCoordinator {
 
   Future<void> _files() async {
     Navigator.pop(context);
-    final result =
-        await FilePicker.pickFiles(type: FileType.any, allowMultiple: true);
+    final result = await FilePicker.pickFiles(type: FileType.any);
     if (!_mounted) return;
-    if (result == null || result.files.isEmpty) {
+    if (result.isEmpty) {
       ToastUtils.showInfo('No files selected');
       return;
     }
     final files = [
-      for (final file in result.files)
+      for (final file in result)
         if (file.path != null)
-          (name: file.name, path: file.path!, size: file.size)
+          (name: file.name, path: file.path!, size: (await file.length()) ?? 0)
     ];
     if (files.isEmpty) {
       ToastUtils.showInfo('No valid files selected');
