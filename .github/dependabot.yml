@@ -5,6 +5,11 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # pdfrx 3.x requires Dart >=3.14; CI pins Flutter 3.47.2 (Dart 3.13).
+      # Remove this ignore once the Flutter pin is upgraded.
+      - dependency-name: "pdfrx"
+        versions: [">=3.0.0"]
     groups:
       pub:
         patterns: ["*"]
