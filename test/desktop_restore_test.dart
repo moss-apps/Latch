@@ -262,7 +262,20 @@ void main() {
       master,
     );
 
-    // 2. Push it to the desktop (backup built).
+    // 2. Push it to the desktop (backup built). Blobs stream from disk, so
+    //    write them out first and reference the files.
+    final blobDir = Directory('${tmpDir.path}/push-blobs')
+      ..createSync(recursive: true);
+    final blobRefs = [
+      for (final entry in blobs.entries)
+        DesktopBlob(
+          sha256: entry.key,
+          path: (File('${blobDir.path}/${entry.key}')
+                ..writeAsBytesSync(entry.value))
+              .path,
+          length: entry.value.length,
+        ),
+    ];
     final report = await pushClient.push(
       base: stub.base,
       token: stub.token,
@@ -270,7 +283,7 @@ void main() {
         fileCount: blobs.length,
         totalBytes: blobs.values.fold<int>(0, (n, b) => n + b.length),
         manifestBytes: manifestBytes,
-        blobs: blobs,
+        blobs: blobRefs,
         keybundle: keybundle,
       ),
     );

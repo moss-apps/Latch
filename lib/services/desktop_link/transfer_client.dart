@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../models/vaulted_file.dart';
@@ -10,12 +11,32 @@ import '../encryption_service.dart';
 import '../sync_profile_service.dart';
 import '../sync_service.dart';
 
+/// One vault file queued for the backup: its content hash and where the
+/// as-stored bytes live. The snapshot keeps only this reference; the file
+/// is read in chunks while hashing and again while it streams to the
+/// receiver, so payloads never pile up in memory.
+class DesktopBlob {
+  const DesktopBlob({
+    required this.sha256,
+    required this.path,
+    required this.length,
+  });
+
+  /// Hex digest of the on-disk bytes; the receiver names the blob with it.
+  final String sha256;
+
+  final String path;
+
+  /// On-disk length recorded by the hashing pass.
+  final int length;
+}
+
 /// Immutable snapshot of the vault, ready to push to a latchd
-/// pairing receiver. Blob bytes are the on-disk files, as stored,
-/// keyed by their sha256 hex digest — the same semantics as the sync push
-/// phase ([SyncService]) — so manifest content hashes always match the
-/// pushed blobs. Files missing on disk keep their stored remoteHash and
-/// are reported to the desktop as unavailable.
+/// pairing receiver. Blobs reference the on-disk files, as stored, keyed by
+/// their sha256 hex digest — the same semantics as the sync push phase
+/// ([SyncService]) — so manifest content hashes always match the pushed
+/// blobs. Files missing on disk keep their stored remoteHash and are
+/// reported to the desktop as unavailable.
 class DesktopVaultSnapshot {
   DesktopVaultSnapshot({
     required this.fileCount,
@@ -28,14 +49,15 @@ class DesktopVaultSnapshot {
   /// Live (non-deleted) files represented by the manifest.
   final int fileCount;
 
-  /// Total as-stored size of [blobs], including hidden-only plaintext.
+  /// Total as-stored size of the live files, including hidden-only
+  /// plaintext and repeated content.
   final int totalBytes;
 
   /// Encrypted manifest bytes (RemoteManifest v2, GCM envelope).
   final Uint8List manifestBytes;
 
-  /// sha256 hex digest -> as-stored file bytes (not always encrypted).
-  final Map<String, Uint8List> blobs;
+  /// Unique blobs to upload, one entry per content hash.
+  final List<DesktopBlob> blobs;
 
   /// Wrapped-key bundle for the desktop, or null for legacy unwrapped
   /// vaults (which cannot be backed up until migrated).
@@ -51,35 +73,11 @@ class DesktopVaultSnapshot {
     final masterKey = await crypto.getMasterKey();
     final keybundle = await crypto.exportKeybundle();
 
-    // Reading and hashing every vault file would freeze the UI isolate on
-    // real vaults, so the heavy pass runs on a worker isolate. Deleted
-    // entries and files missing on disk keep their stored remoteHash and
-    // are reported to the desktop as unavailable.
-    final entries = [
+    // Deleted entries and files missing on disk keep their stored
+    // remoteHash and are reported to the desktop as unavailable.
+    final result = await hashVaultFiles([
       for (final f in files) (path: f.vaultPath, deleted: f.syncedDeleted),
-    ];
-    final result = await Isolate.run(() {
-      var totalBytes = 0;
-      final blobs = <String, Uint8List>{};
-      final hashes = List<String?>.filled(entries.length, null);
-      for (var i = 0; i < entries.length; i++) {
-        final e = entries[i];
-        if (e.deleted) continue;
-        Uint8List? bytes;
-        try {
-          final onDisk = File(e.path);
-          if (onDisk.existsSync()) bytes = onDisk.readAsBytesSync();
-        } catch (_) {
-          bytes = null;
-        }
-        if (bytes == null) continue;
-        final hash = SyncService.sha256Hex(bytes);
-        blobs[hash] = bytes;
-        totalBytes += bytes.length;
-        hashes[i] = hash;
-      }
-      return (blobs: blobs, hashes: hashes, totalBytes: totalBytes);
-    });
+    ]);
 
     final adjusted = <VaultedFile>[
       for (var i = 0; i < files.length; i++)
@@ -102,6 +100,56 @@ class DesktopVaultSnapshot {
       manifestBytes: manifestBytes,
       blobs: result.blobs,
       keybundle: keybundle,
+    );
+  }
+
+  /// Hashes every live file on a worker isolate, streaming each file in
+  /// chunks so only one buffer is resident at a time. Duplicate content
+  /// collapses to one [DesktopBlob]; [hashes] stays per entry, with null
+  /// for deleted or vanished files. Kept separate from [fromLiveVault] so
+  /// tests can exercise the streaming pass without building a vault.
+  static Future<
+      ({
+        List<DesktopBlob> blobs,
+        List<String?> hashes,
+        int totalBytes,
+      })> hashVaultFiles(List<({String path, bool deleted})> entries) async {
+    final raw = await Isolate.run(() async {
+      final found = <({String sha, String path, int length})>[];
+      final seen = <String>{};
+      final hashes = List<String?>.filled(entries.length, null);
+      var totalBytes = 0;
+      for (var i = 0; i < entries.length; i++) {
+        final entry = entries[i];
+        if (entry.deleted) continue;
+        final file = File(entry.path);
+        String hash;
+        int length;
+        try {
+          hash = (await sha256.bind(file.openRead()).first).toString();
+          length = await file.length();
+        } catch (_) {
+          continue;
+        }
+        hashes[i] = hash;
+        totalBytes += length;
+        if (seen.add(hash)) {
+          found.add((sha: hash, path: entry.path, length: length));
+        }
+      }
+      return (blobs: found, hashes: hashes, totalBytes: totalBytes);
+    });
+    return (
+      blobs: [
+        for (final blob in raw.blobs)
+          DesktopBlob(
+            sha256: blob.sha,
+            path: blob.path,
+            length: blob.length,
+          ),
+      ],
+      hashes: raw.hashes,
+      totalBytes: raw.totalBytes,
     );
   }
 }
@@ -154,6 +202,19 @@ class PushRejectedException implements Exception {
 class LegacyVaultException implements Exception {
   @override
   String toString() => 'vault key is not wrapped (legacy vault)';
+}
+
+/// A vault file changed or vanished after the snapshot hashed it. The
+/// receiver rejects a blob whose bytes no longer match its name, so
+/// nothing partial lands; retrying rebuilds the snapshot.
+class DesktopFileChangedException implements Exception {
+  DesktopFileChangedException(this.path, [this.cause]);
+
+  final String path;
+  final Object? cause;
+
+  @override
+  String toString() => 'file changed while backing up: $path';
 }
 
 /// Transport-level failure reaching the receiver.
@@ -220,8 +281,8 @@ class DesktopPushClient {
   }
 
   /// Runs the full push. Throws [PushRejectedException],
-  /// [LegacyVaultException], [PushCancelledException] or
-  /// [DesktopUnreachableException].
+  /// [LegacyVaultException], [PushCancelledException],
+  /// [DesktopFileChangedException] or [DesktopUnreachableException].
   Future<DesktopPushReport> push({
     required Uri base,
     required String token,
@@ -234,19 +295,21 @@ class DesktopPushClient {
       final info = await _getInfo(base, token);
       final remoteHashes =
           (info['hashes'] as List? ?? const []).whereType<String>().toSet();
-      final missing = snapshot.blobs.keys
-          .where((sha) => !remoteHashes.contains(sha))
+      final unique = <String, DesktopBlob>{
+        for (final blob in snapshot.blobs) blob.sha256: blob,
+      };
+      final missing = unique.values
+          .where((blob) => !remoteHashes.contains(blob.sha256))
           .toList()
-        ..sort();
+        ..sort((a, b) => a.sha256.compareTo(b.sha256));
 
       await _putJson(base, '/keybundle', token, snapshot.keybundle!);
 
       var sent = 0;
       var bytes = 0;
-      for (final sha in missing) {
+      for (final blob in missing) {
         if (isCancelled?.call() ?? false) throw const PushCancelled();
-        final blob = snapshot.blobs[sha]!;
-        await _putBytes(base, '/blob/$sha', token, blob);
+        await _putFile(base, '/blob/${blob.sha256}', token, blob, isCancelled);
         sent++;
         bytes += blob.length;
         onProgress?.call(
@@ -257,7 +320,7 @@ class DesktopPushClient {
       await _putBytes(base, '/manifest', token, snapshot.manifestBytes);
       return DesktopPushReport(
         pushed: sent,
-        alreadyPresent: snapshot.blobs.length - sent,
+        alreadyPresent: unique.length - sent,
         bytes: bytes,
       );
     } on PushRejected {
@@ -321,6 +384,61 @@ class DesktopPushClient {
     }
   }
 
+  /// Streams one blob from disk. The length is checked against the hashing
+  /// pass first, then the file's chunks are fed straight into the request;
+  /// the receiver hashes while writing to a temp file, so a file that
+  /// changed since hashing is rejected (422) and retried next attempt.
+  Future<void> _putFile(
+    Uri base,
+    String path,
+    String token,
+    DesktopBlob blob,
+    bool Function()? isCancelled,
+  ) async {
+    final file = File(blob.path);
+    int size;
+    try {
+      size = await file.length();
+    } catch (e) {
+      throw DesktopFileChangedException(blob.path, e);
+    }
+    if (size != blob.length) {
+      throw DesktopFileChangedException(blob.path);
+    }
+    final req = await _http.openUrl('PUT', base.resolve(path));
+    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+    req.headers.contentType = ContentType.binary;
+    req.contentLength = blob.length;
+    try {
+      await req.addStream(_fileChunks(file, isCancelled));
+    } on PushCancelled {
+      req.abort();
+      rethrow;
+    } catch (e) {
+      // The file shrank or vanished mid-stream. The receiver writes to a
+      // temp file and discards it on a short read, so nothing partial lands.
+      req.abort();
+      throw DesktopFileChangedException(blob.path, e);
+    }
+    final res = await req.close();
+    await res.drain<void>();
+    if (res.statusCode == HttpStatus.unauthorized) throw const PushRejected();
+    if (res.statusCode == HttpStatus.unprocessableEntity) {
+      throw DesktopFileChangedException(blob.path);
+    }
+    if (res.statusCode != HttpStatus.ok) {
+      throw HttpException('PUT $path -> ${res.statusCode}');
+    }
+  }
+
+  Stream<List<int>> _fileChunks(
+      File file, bool Function()? isCancelled) async* {
+    await for (final chunk in file.openRead()) {
+      if (isCancelled?.call() ?? false) throw const PushCancelled();
+      yield chunk;
+    }
+  }
+
   Future<HttpClientResponse> _run(
     String method,
     Uri uri,
@@ -359,6 +477,56 @@ class PushRejected implements Exception {
 /// [PushCancelledException] by [DesktopPushClient.push].
 class PushCancelled implements Exception {
   const PushCancelled();
+}
+
+/// Refreshes the receiver's idle deadline while a long hash or upload runs.
+///
+/// The receiver drops a session after five minutes without an authenticated
+/// request. Hashing a big vault can leave the phone quiet for longer than
+/// that, and a single huge blob can outlast it on a slow link, so a periodic
+/// `GET /info` keeps the session open until the push or restore finishes.
+class PairingKeepalive {
+  PairingKeepalive({
+    required Uri base,
+    required String token,
+    Duration interval = const Duration(minutes: 1),
+  })  : _base = base,
+        _token = token,
+        _interval = interval;
+
+  final Uri _base;
+  final String _token;
+  final Duration _interval;
+  Timer? _timer;
+  bool _pinging = false;
+
+  void start() {
+    _timer ??= Timer.periodic(_interval, (_) => _ping());
+  }
+
+  Future<void> _ping() async {
+    if (_pinging) return;
+    _pinging = true;
+    final client = DesktopPushClient();
+    try {
+      await client.check(base: _base, token: _token);
+    } on PushRejectedException {
+      // The code expired or the desktop closed the session; nothing left
+      // to keep alive.
+      stop();
+    } catch (_) {
+      // Transient network trouble: keep trying. A dead session surfaces on
+      // the next real request.
+    } finally {
+      client.close();
+      _pinging = false;
+    }
+  }
+
+  void stop() {
+    _timer?.cancel();
+    _timer = null;
+  }
 }
 
 /// Convenience: resolve the device id for snapshot building.

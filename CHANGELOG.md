@@ -4,6 +4,13 @@ Notable changes to Latch.
 
 ## Unreleased
 
+### Desktop Backup
+- **Large backups stream instead of buffering** — the phone hashes each vault
+  file on a worker isolate and uploads directly from disk, so a big vault no
+  longer runs the Dart heap out of memory during pairing. Files that change
+  mid-backup fail with a retryable message, and a keepalive holds the pairing
+  session open while a long preparation or upload runs.
+
 ### Release safety
 - Corrected security/privacy disclosures: hiding is not encryption, backups
   preserve payload encryption choices, and HTTP pairing is not TLS. Legal
