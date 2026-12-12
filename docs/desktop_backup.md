@@ -169,12 +169,16 @@ parameters carried in manifest v2.
   a follow-up.
 - **No retention.** There's one mutable `latch-backup/`. Dated snapshots and
   pruning are still deferred.
-- **Memory:** desktop snapshot construction buffers payloads in memory. Large
-  snapshots need hardware measurement before anyone calls them safe.
+- **Memory:** the phone hashes each vault file in a worker isolate and streams
+  it from disk while uploading, so backup memory stays near one chunk plus the
+  manifest. The receiver streams uploads to disk; its completion verify
+  re-hashes one blob at a time, so desktop memory peaks at the largest single
+  blob. Large vaults still need hardware measurement before anyone calls the
+  whole path safe.
 - **ZIP export still exists:** `BackupService` remains, and its
   `_passwords_index.json` inclusion is a hardening item to revisit.
 - **Receiver idle timeout:** 5 minutes without a successful authenticated
-  request.
+  request. The phone refreshes it while it hashes and streams a backup.
 
 ## How it's tested
 
@@ -182,7 +186,9 @@ For each piece, we have one check that should pass and one security path that
 should fail:
 
 - `test/desktop_push_test.dart`: push against a stub receiver; unauthenticated
-  requests abort; only missing blobs and the manifest-last sequence are sent.
+  requests abort; only missing blobs and the manifest-last sequence are sent;
+  blobs stream from disk, files changed after hashing fail retryably, and the
+  keepalive holds the session open.
 - `latchd` receiver tests: bearer-gated round trip; tampered blob → 422 with
   nothing written; manifest completes and verifies.
 - `test/desktop_restore_test.dart`: push → wipe → restore → unlock.

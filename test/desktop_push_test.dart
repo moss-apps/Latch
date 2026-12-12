@@ -23,6 +23,7 @@ class StubReceiver {
   final Set<String> preexistingHashes = {};
   bool hasManifest = false;
   bool rejectToken = false;
+  int infoCount = 0;
 
   static Future<StubReceiver> start() async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -48,6 +49,7 @@ class StubReceiver {
     }
     final segments = req.uri.pathSegments;
     if (req.method == 'GET' && segments.length == 1 && segments[0] == 'info') {
+      infoCount++;
       _json(req, HttpStatus.ok, {
         'app': 'latchd',
         'protocol': 2,
@@ -57,7 +59,8 @@ class StubReceiver {
       return;
     }
     if (req.method == 'PUT' && segments.length == 1) {
-      final body = await req.fold<List<int>>([], (acc, c) => acc..addAll(c));
+      final body = await _readBody(req);
+      if (body == null) return;
       final bytes = Uint8List.fromList(body);
       order.add(segments[0]);
       switch (segments[0]) {
@@ -75,7 +78,8 @@ class StubReceiver {
     }
     if (req.method == 'PUT' && segments.length == 2 && segments[0] == 'blob') {
       final sha = segments[1];
-      final body = await req.fold<List<int>>([], (acc, c) => acc..addAll(c));
+      final body = await _readBody(req);
+      if (body == null) return;
       final bytes = Uint8List.fromList(body);
       if (sha256.convert(bytes).toString() != sha) {
         _json(req, HttpStatus.unprocessableEntity, {'error': 'mismatch'});
@@ -89,6 +93,16 @@ class StubReceiver {
     _json(req, HttpStatus.notFound, {'error': 'unknown route'});
   }
 
+  /// Reads a PUT body; null when the client aborted mid-upload (the phone
+  /// cancels by tearing the connection down, not by sending a short body).
+  Future<List<int>?> _readBody(HttpRequest req) async {
+    try {
+      return await req.fold<List<int>>([], (acc, c) => acc..addAll(c));
+    } on HttpException {
+      return null;
+    }
+  }
+
   void _json(HttpRequest req, int status, Map<String, dynamic> body) {
     req.response
       ..statusCode = status
@@ -98,17 +112,33 @@ class StubReceiver {
   }
 }
 
+Directory? _snapshotDir;
+
 DesktopVaultSnapshot snapshotOf({
   required Map<String, Uint8List> blobs,
   Map<String, dynamic>? keybundle,
   Uint8List? manifest,
+  Directory? dir,
 }) {
+  final root = dir ?? _snapshotDir!;
+  final refs = <DesktopBlob>[];
+  var total = 0;
+  for (final entry in blobs.entries) {
+    final file = File('${root.path}/${entry.key}.blob')
+      ..writeAsBytesSync(entry.value);
+    refs.add(DesktopBlob(
+      sha256: entry.key,
+      path: file.path,
+      length: entry.value.length,
+    ));
+    total += entry.value.length;
+  }
   return DesktopVaultSnapshot(
     fileCount: blobs.length,
-    totalBytes: blobs.values.fold<int>(0, (n, b) => n + b.length),
+    totalBytes: total,
     manifestBytes:
         manifest ?? Uint8List.fromList(utf8.encode('manifest-bytes')),
-    blobs: blobs,
+    blobs: refs,
     keybundle: keybundle,
   );
 }
@@ -126,15 +156,22 @@ const goodToken =
 void main() {
   late StubReceiver receiver;
   late DesktopPushClient client;
+  late Directory tmpDir;
 
   setUp(() async {
     receiver = await StubReceiver.start();
     client = DesktopPushClient();
+    tmpDir = Directory.systemTemp.createTempSync('desktop_push_test');
+    _snapshotDir = tmpDir;
   });
 
   tearDown(() async {
     client.close();
     await receiver.close();
+    _snapshotDir = null;
+    try {
+      tmpDir.deleteSync(recursive: true);
+    } catch (_) {}
   });
 
   group('parsePairingUrl', () {
@@ -212,6 +249,77 @@ void main() {
     expect(progress.single.total, 1);
   });
 
+  test('hashVaultFiles streams, dedups repeated content, skips missing',
+      () async {
+    final bytes =
+        Uint8List.fromList(List<int>.generate((2 << 20) + 3, (i) => i % 251));
+    final a = File('${tmpDir.path}/a.bin')..writeAsBytesSync(bytes);
+    final b = File('${tmpDir.path}/b.bin')..writeAsBytesSync(bytes);
+    final gone = '${tmpDir.path}/missing.bin';
+    final result = await DesktopVaultSnapshot.hashVaultFiles([
+      (path: a.path, deleted: false),
+      (path: b.path, deleted: false),
+      (path: gone, deleted: false),
+      (path: a.path, deleted: true),
+    ]);
+    final sha = sha256.convert(bytes).toString();
+    expect(result.hashes, [sha, sha, null, null]);
+    expect(result.blobs.length, 1);
+    expect(result.blobs.single.sha256, sha);
+    expect(result.blobs.single.path, a.path);
+    expect(result.blobs.single.length, bytes.length);
+    expect(result.totalBytes, bytes.length * 2);
+  });
+
+  test('a file changed after hashing fails retryably and stores nothing',
+      () async {
+    final original =
+        Uint8List.fromList(List<int>.generate(200000, (i) => i % 251));
+    final sha = sha256.convert(original).toString();
+    final snapshot =
+        snapshotOf(blobs: {sha: original}, keybundle: testKeybundle);
+    File('${tmpDir.path}/$sha.blob').writeAsBytesSync(Uint8List.fromList(
+        List<int>.generate(original.length, (i) => (i + 1) % 251)));
+
+    await expectLater(
+      client.push(
+        base: receiver.base,
+        token: receiver.token,
+        snapshot: snapshot,
+      ),
+      throwsA(isA<DesktopFileChangedException>()),
+    );
+    expect(receiver.uploadedBlobs, isEmpty);
+  });
+
+  test('a vanished file fails retryably before its blob upload', () async {
+    final bytes = Uint8List.fromList([1, 2, 3, 4]);
+    final sha = sha256.convert(bytes).toString();
+    final snapshot = snapshotOf(blobs: {sha: bytes}, keybundle: testKeybundle);
+    File('${tmpDir.path}/$sha.blob').deleteSync();
+
+    await expectLater(
+      client.push(
+        base: receiver.base,
+        token: receiver.token,
+        snapshot: snapshot,
+      ),
+      throwsA(isA<DesktopFileChangedException>()),
+    );
+    expect(receiver.uploadedBlobs, isEmpty);
+  });
+
+  test('keepalive refreshes the session while preparation runs', () async {
+    final keepalive = PairingKeepalive(
+      base: receiver.base,
+      token: receiver.token,
+      interval: const Duration(milliseconds: 40),
+    )..start();
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    keepalive.stop();
+    expect(receiver.infoCount, greaterThanOrEqualTo(2));
+  });
+
   test('push is rejected when the code has expired', () async {
     receiver.rejectToken = true;
     expect(
@@ -245,13 +353,33 @@ void main() {
     );
   });
 
+  test('cancel during a blob aborts it without a manifest', () async {
+    final big = Uint8List.fromList(List<int>.filled(512 * 1024, 7));
+    final sha = sha256.convert(big).toString();
+    var checks = 0;
+    await expectLater(
+      client.push(
+        base: receiver.base,
+        token: receiver.token,
+        snapshot: snapshotOf(
+          blobs: {sha: big},
+          keybundle: testKeybundle,
+        ),
+        isCancelled: () => ++checks > 2,
+      ),
+      throwsA(isA<PushCancelledException>()),
+    );
+    expect(receiver.uploadedBlobs, isEmpty);
+    expect(receiver.uploadedManifest, isNull);
+  });
+
   test('cancel flag aborts the push after the first blob', () async {
     final a = Uint8List.fromList(List<int>.filled(8, 1));
     final b = Uint8List.fromList(List<int>.filled(8, 2));
     final shaA = sha256.convert(a).toString();
     final shaB = sha256.convert(b).toString();
 
-    var calls = 0;
+    var cancel = false;
     await expectLater(
       client.push(
         base: receiver.base,
@@ -260,7 +388,8 @@ void main() {
           blobs: {shaA: a, shaB: b},
           keybundle: testKeybundle,
         ),
-        isCancelled: () => ++calls > 1,
+        onProgress: (_) => cancel = true,
+        isCancelled: () => cancel,
       ),
       throwsA(isA<PushCancelledException>()),
     );

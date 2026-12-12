@@ -48,6 +48,7 @@ class _DesktopBackupScreenState extends ConsumerState<DesktopBackupScreen> {
   _Mode _mode = _Mode.choose;
   _Flow _flow = _Flow.push;
   String? _error;
+  String? _errorTitle;
 
   Uri? _base;
   String? _token;
@@ -60,6 +61,7 @@ class _DesktopBackupScreenState extends ConsumerState<DesktopBackupScreen> {
   bool _cancelled = false;
   bool _enteredViaUsb = false;
   bool _usbFound = false;
+  PairingKeepalive? _keepalive;
 
   final _addrCtrl = TextEditingController();
   final _codeCtrl = TextEditingController();
@@ -69,10 +71,16 @@ class _DesktopBackupScreenState extends ConsumerState<DesktopBackupScreen> {
 
   @override
   void dispose() {
+    _stopKeepalive();
     _teardownScanner();
     _addrCtrl.dispose();
     _codeCtrl.dispose();
     super.dispose();
+  }
+
+  void _stopKeepalive() {
+    _keepalive?.stop();
+    _keepalive = null;
   }
 
   // Camera lifecycle: the controller exists only while the scan body is on
@@ -135,6 +143,7 @@ class _DesktopBackupScreenState extends ConsumerState<DesktopBackupScreen> {
       debugPrint('desktop backup: usb connect failed: $e');
       if (!mounted) return;
       setState(() {
+        _errorTitle = 'USB connection failed';
         _error = _friendlyUsbError(e);
         _mode = _Mode.error;
       });
@@ -249,6 +258,7 @@ class _DesktopBackupScreenState extends ConsumerState<DesktopBackupScreen> {
         debugPrint('desktop backup: restore check failed: $e');
         if (!mounted) return;
         setState(() {
+          _errorTitle = 'Pairing failed';
           _error = _friendlyError(e);
           _mode = _Mode.error;
         });
@@ -269,6 +279,7 @@ class _DesktopBackupScreenState extends ConsumerState<DesktopBackupScreen> {
       debugPrint('desktop backup: check failed: $e');
       if (!mounted) return;
       setState(() {
+        _errorTitle = 'Pairing failed';
         _error = _friendlyError(e);
         _mode = _Mode.error;
       });
@@ -280,6 +291,9 @@ class _DesktopBackupScreenState extends ConsumerState<DesktopBackupScreen> {
   Future<void> _send() async {
     if (_flow == _Flow.restore) return _restore();
     setState(() => _mode = _Mode.preparing);
+    // Hashing a large vault can outlast the receiver's idle timeout, so keep
+    // the pairing session warm until the push finishes.
+    _keepalive = PairingKeepalive(base: _base!, token: _token!)..start();
     final vault = ref.read(vaultServiceProvider);
     final crypto = ref.read(encryptionServiceProvider);
     try {
@@ -319,9 +333,12 @@ class _DesktopBackupScreenState extends ConsumerState<DesktopBackupScreen> {
       debugPrint('desktop backup: push failed: $e');
       if (!mounted) return;
       setState(() {
+        _errorTitle = 'Backup failed';
         _error = _friendlyError(e);
         _mode = e is PushCancelledException ? _Mode.confirm : _Mode.error;
       });
+    } finally {
+      _stopKeepalive();
     }
   }
 
@@ -331,6 +348,7 @@ class _DesktopBackupScreenState extends ConsumerState<DesktopBackupScreen> {
       _cancelled = false;
       _mode = _Mode.sending;
     });
+    _keepalive = PairingKeepalive(base: _base!, token: _token!)..start();
     final client = DesktopRestoreClient();
     final controller = RestoreController(
       VaultService.instance.store,
@@ -356,10 +374,12 @@ class _DesktopBackupScreenState extends ConsumerState<DesktopBackupScreen> {
       debugPrint('desktop backup: restore failed: $e');
       if (!mounted) return;
       setState(() {
+        _errorTitle = 'Restore failed';
         _error = _friendlyError(e);
         _mode = e is RestoreCancelledException ? _Mode.confirm : _Mode.error;
       });
     } finally {
+      _stopKeepalive();
       client.close();
     }
   }
@@ -392,6 +412,11 @@ class _DesktopBackupScreenState extends ConsumerState<DesktopBackupScreen> {
       return 'This vault uses an older key format (legacy vault). Unlock it '
           'once in the app to migrate, then try the backup again.';
     }
+    if (e is DesktopFileChangedException) {
+      return 'A file changed or disappeared while the backup was being '
+          'prepared. Nothing partial was stored. Tap Try again: files the '
+          'computer already accepted are not re-sent.';
+    }
     if (e is InvalidCipherTextException) {
       return 'This backup was made from a different vault: its contents do '
           'not decrypt under this phone\'s key. Restoring a backup onto a '
@@ -402,6 +427,7 @@ class _DesktopBackupScreenState extends ConsumerState<DesktopBackupScreen> {
   }
 
   void _reset() {
+    _stopKeepalive();
     _teardownScanner();
     setState(() {
       _mode = _Mode.choose;
@@ -415,6 +441,7 @@ class _DesktopBackupScreenState extends ConsumerState<DesktopBackupScreen> {
       _rprogress = null;
       _rreport = null;
       _error = null;
+      _errorTitle = null;
       _cancelled = false;
       _enteredViaUsb = false;
       _usbFound = false;
@@ -967,7 +994,7 @@ class _DesktopBackupScreenState extends ConsumerState<DesktopBackupScreen> {
 
   List<Widget> _errorChildren() {
     return [
-      _sectionTitle('Pairing failed'),
+      _sectionTitle(_errorTitle ?? 'Pairing failed'),
       const SizedBox(height: 8),
       Text(
         _error ?? 'Something went wrong.',
