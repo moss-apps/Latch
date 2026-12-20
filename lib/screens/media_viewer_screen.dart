@@ -508,39 +508,44 @@ class _MediaViewerScreenState extends ConsumerState<MediaViewerScreen> {
                       ),
                     ),
                     const SizedBox(height: 20),
-                    Text(
-                      'Duration per slide',
-                      style: TextStyle(
-                        fontFamily: 'GoogleSansFlex',
-                        color: context.textSecondary,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
                     StatefulBuilder(
-                      builder: (context, setSheetState) => Row(
+                      builder: (context, setSheetState) => Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          for (final seconds in [2, 3, 5, 10])
-                            Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: ChoiceChip(
-                                label: Text('${seconds}s'),
-                                selected: _slideshowDuration == seconds,
-                                onSelected: (selected) {
-                                  if (selected) {
-                                    setSheetState(() {});
-                                    setState(
-                                        () => _slideshowDuration = seconds);
-                                  }
-                                },
-                                selectedColor: context.accentColor,
-                                labelStyle: TextStyle(
-                                  color: _slideshowDuration == seconds
-                                      ? Colors.white
-                                      : context.textSecondary,
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                'Duration per slide',
+                                style: TextStyle(
                                   fontFamily: 'GoogleSansFlex',
+                                  color: context.textSecondary,
                                 ),
                               ),
-                            ),
+                              Text(
+                                '${_slideshowDuration}s',
+                                style: TextStyle(
+                                  fontFamily: 'GoogleSansFlex',
+                                  fontWeight: FontWeight.bold,
+                                  color: context.accentColor,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Slider(
+                            value: _slideshowDuration.toDouble(),
+                            min: 1,
+                            max: 10,
+                            divisions: 9,
+                            label: '${_slideshowDuration}s',
+                            activeColor: context.accentColor,
+                            onChanged: (value) {
+                              setSheetState(
+                                  () => _slideshowDuration = value.round());
+                              setState(() {});
+                            },
+                          ),
                         ],
                       ),
                     ),
