@@ -25,7 +25,7 @@ class _RestoreTestEnv {
   late VaultStore store;
 
   Future<void> init() async {
-    root = await Directory('/tmp/opencode').createTemp('latch_restore_tx_');
+    root = await Directory.systemTemp.createTemp('latch_restore_tx_');
     await Directory('${root.path}/documents').create(recursive: true);
 
     const secureChannel =
