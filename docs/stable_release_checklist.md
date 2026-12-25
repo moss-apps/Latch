@@ -6,6 +6,9 @@
 necessary, but physical-device acceptance hasn't been recorded. This document
 doesn't authorize installation, upgrade, publication, or destructive testing.
 
+See the [1.0.0 release readiness assessment](release_readiness_1_0_0.md) for the
+December evidence, desktop restore findings, and release candidate plan.
+
 The November 2026 review left three gates:
 
 | Gate | Status |
@@ -104,10 +107,11 @@ or credentials in the record.
 | Viewing and accessibility | Media/document/song paging, export/unhide/editing, TalkBack, large text, and navigation work on the release artifact | Device checks |
 | Key portability | A fresh fixture install plus desktop restore establishes the original master key before a WebDAV pull; ordinary fresh setup alone can't decrypt the old vault | WebDAV + desktop checks |
 
-Desktop snapshot construction currently buffers all payloads in memory. Its
-large-vault behavior needs its own device test; passing streaming WebDAV tests
-doesn't prove the snapshot path is safe. Never test limits with irreplaceable
-files.
+Desktop backup hashes files on a worker isolate and streams uploads from disk.
+Desktop restore streams payloads to a staging file, verifies SHA-256
+incrementally, and publishes only verified bytes. Test large-file backup and
+restore separately; a passing WebDAV transfer doesn't cover either path. Never
+test limits with irreplaceable files.
 
 ## Evidence record — 2026-11-12
 
