@@ -6,8 +6,14 @@ allprojects {
 }
 
 rootProject.buildDir = "../build"
+// Keep this as a separate pass: assigning buildDir must happen for every
+// subproject before evaluationDependsOn(":app") forces :app to evaluate.
+// Otherwise :app reads the default android/app/build path (e.g.
+// getDefaultProguardFile) while AGP writes to the redirected ../build/app.
 subprojects {
     project.buildDir = "${rootProject.buildDir}/${project.name}"
+}
+subprojects {
     project.evaluationDependsOn(":app")
     // file_picker skips the Kotlin plugin under AGP 9, but this project
     // runs with android.builtInKotlin=false, so its Kotlin sources never

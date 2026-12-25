@@ -50,6 +50,8 @@ class EncryptionService {
   static const String _biometricWrappedKeyKey =
       'vault_master_key_wrapped_biometric';
   static const String _biometricIvKey = 'vault_biometric_iv';
+  static const String _restoredKeyNeedsRewrapKey =
+      'vault_restored_key_needs_rewrap';
 
   // H1: Key wrapping storage keys (decoy vault)
   static const String _decoyKeyVersionKey = 'vault_decoy_key_version';
@@ -124,7 +126,14 @@ class EncryptionService {
     final generation = _cacheGeneration;
     final version = await _storage.read(key: _keyVersionKey);
     if (version == null) {
+      // A marker left before the version flip belongs to an uncommitted
+      // keybundle install; there is no wrapped restored key to re-wrap.
+      await _storage.delete(key: _restoredKeyNeedsRewrapKey);
+      _restoredKeyNeedsRewrap = false;
       await _ensureMasterKey();
+    } else if (version == '1') {
+      _restoredKeyNeedsRewrap =
+          await _storage.read(key: _restoredKeyNeedsRewrapKey) == '1';
     }
     _requireKeys();
     final pool = _pool ??= CryptoIsolatePool();
@@ -153,8 +162,9 @@ class EncryptionService {
     }
     _pendingCredential = credential;
     if (_restoredKeyNeedsRewrap && _cachedMasterKey != null) {
-      _restoredKeyNeedsRewrap = false;
       await _wrapAndStoreKey(_cachedMasterKey!, credential, isDecoy: false);
+      await _storage.delete(key: _restoredKeyNeedsRewrapKey);
+      _restoredKeyNeedsRewrap = false;
     }
   }
 
@@ -260,6 +270,10 @@ class EncryptionService {
     if (masterKey == null) throw StateError('Master key not unlocked');
 
     await _wrapAndStoreKey(masterKey, newCredential, isDecoy: isDecoy);
+    if (!isDecoy && _restoredKeyNeedsRewrap) {
+      await _storage.delete(key: _restoredKeyNeedsRewrapKey);
+      _restoredKeyNeedsRewrap = false;
+    }
   }
 
   /// Set up biometric KWK for the current master key (called when enabling biometric).
@@ -403,7 +417,7 @@ class EncryptionService {
   /// written. On success the received bundle becomes this vault's key material
   /// verbatim, and a one-shot re-wrap is armed so the credential chosen in the
   /// resumed setup flow wraps the restored key for this device.
-  Future<Uint8List> installRestoredKeybundle(
+  Future<Uint8List> unwrapRestoredKeybundle(
     Map<String, dynamic> bundle,
     String originalPassword,
   ) async {
@@ -431,19 +445,42 @@ class EncryptionService {
       memoryPowerOf2: memoryPowerOf2,
       lanes: p,
     );
-    final masterKey =
-        KeyWrap.unwrap(base64Decode(wrappedB64), kwk, base64Decode(ivB64));
+    return KeyWrap.unwrap(base64Decode(wrappedB64), kwk, base64Decode(ivB64));
+  }
 
-    await _storage.write(key: _keyVersionKey, value: '1');
+  /// Durably install an already unwrapped restored keybundle. Writes the
+  /// wrapped material and the pending re-wrap marker before flipping the key
+  /// version; a crash before the version flip leaves no committed key.
+  Future<void> installRestoredKeybundleWithKey(
+    Map<String, dynamic> bundle,
+    Uint8List masterKey,
+  ) async {
+    final wrappedB64 = bundle['wrappedKey'] as String?;
+    final saltB64 = bundle['wrapSalt'] as String?;
+    final ivB64 = bundle['wrapIv'] as String?;
+    if (wrappedB64 == null || saltB64 == null || ivB64 == null) {
+      throw StateError('Malformed keybundle');
+    }
+
     await _storage.write(key: _wrappedKeyKey, value: wrappedB64);
     await _storage.write(key: _kwkSaltKey, value: saltB64);
     await _storage.write(key: _kwkIvKey, value: ivB64);
+    await _storage.write(key: _restoredKeyNeedsRewrapKey, value: '1');
+    await _storage.write(key: _keyVersionKey, value: '1');
     // A fresh install may have parked a throwaway raw key; it is not the real
     // key anymore once the restored bundle is installed.
     await _storage.delete(key: _masterKeyKey);
 
     _cachedMasterKey = masterKey;
     _restoredKeyNeedsRewrap = true;
+  }
+
+  Future<Uint8List> installRestoredKeybundle(
+    Map<String, dynamic> bundle,
+    String originalPassword,
+  ) async {
+    final masterKey = await unwrapRestoredKeybundle(bundle, originalPassword);
+    await installRestoredKeybundleWithKey(bundle, masterKey);
     return masterKey;
   }
 
@@ -2169,8 +2206,10 @@ class EncryptionService {
     _fileKeyCache.clear();
     _pendingCredential = null;
     _pendingDecoyCredential = null;
+    _restoredKeyNeedsRewrap = false;
 
     await _storage.delete(key: _masterKeyKey);
+    await _storage.delete(key: _restoredKeyNeedsRewrapKey);
     await _storage.delete(key: _decoyKeyKey);
     await _storage.delete(key: _oldMasterKeyKey);
     await _storage.delete(key: _rotationJournalKey);

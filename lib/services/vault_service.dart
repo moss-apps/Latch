@@ -11,6 +11,7 @@ import '../models/vault_settings.dart';
 import '../models/vaulted_file.dart';
 import 'album_service.dart';
 import 'crypto_isolate_pool.dart';
+import 'desktop_link/restore_transaction.dart';
 import 'encryption_service.dart';
 import 'file_service.dart';
 import 'file_operation_gate.dart';
@@ -79,6 +80,14 @@ class VaultService {
   Future<void> initialize() async {
     await _encryptionService.initialize();
     await _store.ensureVaultDirectory();
+    try {
+      // Roll forward any restore that crossed its commit point before the
+      // normal index load. PB-backed transactions wait until the sidecar is
+      // attached so both backends are committed before old payloads go away.
+      await RestoreTransaction.recoverPending(_store, deferPocketBase: true);
+    } catch (e) {
+      debugPrint('[restore] pending transaction recovery deferred: $e');
+    }
     await _store.loadFileIndex();
     await _store.loadAlbums();
     await _store.loadFolders();
@@ -101,6 +110,23 @@ class VaultService {
         client: client,
         masterKey: masterKey,
         isSessionValid: () => _encryptionService.isCurrentSession(generation));
+    RestoreTransaction? pending;
+    try {
+      pending = await RestoreTransaction.load(_store);
+    } catch (e) {
+      debugPrint('[restore] pending transaction unreadable; PB deferred: $e');
+      return;
+    }
+    if (pending != null) {
+      _store.pbStore = pb;
+      try {
+        await RestoreTransaction.recoverPending(_store);
+      } catch (e) {
+        _store.pbStore = null;
+        debugPrint('[restore] PB transaction recovery deferred: $e');
+        return;
+      }
+    }
     await migrateLegacyIndex(pb);
     if (!_encryptionService.isCurrentSession(generation)) return;
     _store.pbStore = pb;

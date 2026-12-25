@@ -12,6 +12,7 @@ import '../../models/vaulted_file.dart';
 import '../encryption_service.dart';
 import '../sync_service.dart';
 import '../vault_store.dart';
+import 'restore_transaction.dart';
 import 'transfer_client.dart'
     show DesktopUnreachableException, PushRejectedException, PushRejected;
 
@@ -422,9 +423,18 @@ class RestoreController {
   final VaultStore _store;
   final EncryptionService _crypto;
 
+  static DesktopRestoreReport _reportFrom(RestoreTransaction tx) =>
+      DesktopRestoreReport(
+        restored: tx.restored,
+        skipped: tx.skipped,
+        bytes: tx.bytes,
+        fileCount: tx.fileCount,
+      );
+
   /// Mode 1 — restore into an existing unlocked vault. The existing master
   /// key is kept; the desktop keybundle is IGNORED (the snapshot's manifest
-  /// must decrypt under the local key).
+  /// must decrypt under the local key). If a previous restore was interrupted
+  /// after its commit point, recovery finishes it first.
   Future<DesktopRestoreReport> restoreIntoVault({
     required DesktopRestoreClient client,
     required Uri base,
@@ -432,22 +442,28 @@ class RestoreController {
     void Function(RestoreProgress)? onProgress,
     bool Function()? isCancelled,
   }) async {
+    final recovered = await RestoreTransaction.recoverPending(_store);
+    if (recovered != null) return _reportFrom(recovered);
     final masterKey = await _crypto.getMasterKey();
-    return _pull(
-      client: client,
-      base: base,
-      token: token,
-      masterKey: masterKey,
-      existing: await _store.loadFileIndex(),
-      onProgress: onProgress,
-      isCancelled: isCancelled,
-    );
+    try {
+      return await _pull(
+        client: client,
+        base: base,
+        token: token,
+        masterKey: masterKey,
+        existing: await _store.loadFileIndex(),
+        onProgress: onProgress,
+        isCancelled: isCancelled,
+      );
+    } on RestoreCancelled {
+      throw const RestoreCancelledException();
+    }
   }
 
-  /// Mode 2 — restore-before-setup (fresh install, no vault). Installs the
-  /// received keybundle after verifying [originalPassword] (unwrap success
-  /// is the proof), then imports the manifest under that key. Setup resumes
-  /// around this via [RestoreSetupScreen].
+  /// Mode 2 — restore-before-setup (fresh install, no vault). The received
+  /// keybundle is verified by unwrapping first but only installed after all
+  /// blobs are staged; the journal commit then publishes payloads + index.
+  /// Setup resumes around this via [RestoreSetupScreen].
   Future<DesktopRestoreReport> restoreFresh({
     required DesktopRestoreClient client,
     required Uri base,
@@ -457,17 +473,24 @@ class RestoreController {
     void Function(RestoreProgress)? onProgress,
     bool Function()? isCancelled,
   }) async {
+    final recovered = await RestoreTransaction.recoverPending(_store);
+    if (recovered != null) return _reportFrom(recovered);
     final masterKey =
-        await _crypto.installRestoredKeybundle(keybundle, originalPassword);
-    return _pull(
-      client: client,
-      base: base,
-      token: token,
-      masterKey: masterKey,
-      existing: const [],
-      onProgress: onProgress,
-      isCancelled: isCancelled,
-    );
+        await _crypto.unwrapRestoredKeybundle(keybundle, originalPassword);
+    try {
+      return await _pull(
+        client: client,
+        base: base,
+        token: token,
+        masterKey: masterKey,
+        existing: const [],
+        freshKeybundle: keybundle,
+        onProgress: onProgress,
+        isCancelled: isCancelled,
+      );
+    } on RestoreCancelled {
+      throw const RestoreCancelledException();
+    }
   }
 
   Future<DesktopRestoreReport> _pull({
@@ -476,40 +499,72 @@ class RestoreController {
     required String token,
     required Uint8List masterKey,
     required List<VaultedFile> existing,
+    Map<String, dynamic>? freshKeybundle,
     void Function(RestoreProgress)? onProgress,
     bool Function()? isCancelled,
   }) async {
     final dir = await _store.ensureVaultDirectory();
     final manifestBytes = await client.fetchManifest(base: base, token: token);
     final manifest = SyncService.decryptManifest(manifestBytes, masterKey);
-    try {
-      final result = await importSnapshot(
-        manifest: manifest,
-        downloadBlob: (sha, stagingFile) => client.downloadBlob(
-          base: base,
-          token: token,
-          sha: sha,
-          destination: stagingFile,
-          isCancelled: isCancelled,
-        ),
-        vaultRoot: dir.path,
-        existingFiles: existing,
-        onProgress: onProgress,
+    final txId = const Uuid().v4();
+    final prepared = await _stageSnapshot(
+      manifest: manifest,
+      downloadBlob: (sha, stagingFile) => client.downloadBlob(
+        base: base,
+        token: token,
+        sha: sha,
+        destination: stagingFile,
         isCancelled: isCancelled,
-      );
-      _store.cachedFiles = result.files;
-      await _store.saveFileIndex();
-      return result.report;
-    } on RestoreCancelled {
-      throw const RestoreCancelledException();
+      ),
+      vaultRoot: dir.path,
+      existingFiles: existing,
+      txId: txId,
+      onProgress: onProgress,
+      isCancelled: isCancelled,
+    );
+    final tx = RestoreTransaction(
+      id: txId,
+      mode: freshKeybundle != null
+          ? RestoreTransaction.modeFresh
+          : RestoreTransaction.modeExisting,
+      usesPocketBase: _store.pbStore != null,
+      entries: prepared.entries,
+      restored: prepared.restored,
+      skipped: prepared.skipped,
+      bytes: prepared.bytes,
+      fileCount: prepared.fileCount,
+    );
+
+    if (freshKeybundle != null) {
+      try {
+        await _crypto.installRestoredKeybundleWithKey(
+            freshKeybundle, masterKey);
+      } catch (_) {
+        await tx.cleanupStaging(dir.path);
+        rethrow;
+      }
     }
+
+    try {
+      await tx.save(_store);
+    } catch (_) {
+      // No commit point was stored: no destination was published, so the
+      // existing vault and index are still untouched.
+      await tx.cleanupStaging(dir.path);
+      rethrow;
+    }
+
+    // From here on the journal is the commit point. Cancellation is ignored;
+    // recovery rolls forward on retry or next startup. A failure keeps the
+    // journal and every superseded payload until the index is durable.
+    await tx.recover(_store);
+    return _reportFrom(tx);
   }
 
-  /// Pure import: stream every live entry's blob to a staging file, verify
-  /// its sha256, publish the verified file into the vault, and rebuild the
-  /// file index. Mirrors the runSync pull semantics: replace-by-id (old
-  /// ciphertext removed only when the path changed), append when new, skip
-  /// when the blob is absent. Throws [RestoreCancelled] via cancellation and
+  /// Pure import: stage and verify every live blob before publishing any of
+  /// them, then publish and rebuild the index (replace-by-id, remove a
+  /// superseded path only after all payloads are in place). Mirrors runSync's
+  /// pull semantics. Throws [RestoreCancelled] via cancellation and
   /// [StateError] on hash mismatch or destination collision.
   static Future<RestoreImportResult> importSnapshot({
     required RemoteManifest manifest,
@@ -519,81 +574,156 @@ class RestoreController {
     void Function(RestoreProgress)? onProgress,
     bool Function()? isCancelled,
   }) async {
+    final txId = const Uuid().v4();
+    final prepared = await _stageSnapshot(
+      manifest: manifest,
+      downloadBlob: downloadBlob,
+      vaultRoot: vaultRoot,
+      existingFiles: existingFiles,
+      txId: txId,
+      onProgress: onProgress,
+      isCancelled: isCancelled,
+    );
+    final tx = RestoreTransaction(
+      id: txId,
+      mode: RestoreTransaction.modeExisting,
+      usesPocketBase: false,
+      entries: prepared.entries,
+      restored: prepared.restored,
+      skipped: prepared.skipped,
+      bytes: prepared.bytes,
+      fileCount: prepared.fileCount,
+    );
+    try {
+      await tx.publishStaged(vaultRoot: vaultRoot, verifyStaged: false);
+      final files = RestoreTransaction.applyChanges(
+        existingFiles,
+        tx.entries,
+        vaultRoot: vaultRoot,
+      );
+      await tx.cleanupSuperseded(vaultRoot, files);
+      await tx.cleanupStaging(vaultRoot);
+      return RestoreImportResult(files, _reportFrom(tx));
+    } catch (_) {
+      await tx.cleanupStaging(vaultRoot);
+      rethrow;
+    }
+  }
+
+  static Future<_PreparedSnapshot> _stageSnapshot({
+    required RemoteManifest manifest,
+    required BlobDownloader downloadBlob,
+    required String vaultRoot,
+    required List<VaultedFile> existingFiles,
+    required String txId,
+    void Function(RestoreProgress)? onProgress,
+    bool Function()? isCancelled,
+  }) async {
     final live = manifest.entries
         .where((e) => !e.deleted && e.contentHash != null)
         .toList();
-    final refreshed = List<VaultedFile>.from(existingFiles);
+    final entries = <RestoreTransactionEntry>[];
     var restored = 0;
     var skipped = 0;
     var bytes = 0;
 
-    for (final e in live) {
-      if (isCancelled?.call() ?? false) throw const RestoreCancelled();
-      final hash = e.contentHash!;
-      final vp = SyncService.vaultPathFor(vaultRoot: vaultRoot, entry: e);
-      final staging = File(
-        '$vaultRoot/temp/restore_${const Uuid().v4()}.partial',
-      );
-      await staging.parent.create(recursive: true);
-      try {
-        final blob = await downloadBlob(hash, staging);
-        if (blob == null) {
-          skipped++;
-          continue;
-        }
-        if (blob.sha256 != hash) {
-          throw StateError('Blob hash mismatch for ${e.originalName ?? e.id}');
-        }
-        if (blob.bytes != await staging.length()) {
-          throw StateError(
-              'Staged blob size mismatch for ${e.originalName ?? e.id}');
-        }
+    try {
+      for (var i = 0; i < live.length; i++) {
         if (isCancelled?.call() ?? false) throw const RestoreCancelled();
-
-        final destination = File(vp);
-        await destination.parent.create(recursive: true);
-        if (await destination.exists()) {
-          // Keep an identical payload already in place; never overwrite a
-          // destination that contains different data.
-          if (await _hashFile(destination, isCancelled) != hash) {
-            throw StateError(
-                'Destination collision for ${e.originalName ?? e.id}');
-          }
-        } else {
-          await staging.rename(vp);
+        final e = live[i];
+        final hash = e.contentHash!;
+        final vp = SyncService.vaultPathFor(vaultRoot: vaultRoot, entry: e);
+        final destinationRelative =
+            RestoreTransaction.relativePathUnder(vaultRoot, vp);
+        if (destinationRelative == null) {
+          throw StateError('Restore destination is outside the vault');
         }
-        bytes += blob.bytes;
-        restored++;
-        final idx = refreshed.indexWhere((f) => f.id == e.id);
-        if (idx >= 0) {
-          final old = refreshed[idx];
-          if (old.vaultPath != vp) {
-            final oldFile = File(old.vaultPath);
-            if (await oldFile.exists()) await oldFile.delete();
-          }
-          refreshed[idx] = SyncService.vaultedFileFromEntry(e, vaultPath: vp);
-        } else {
-          refreshed.add(SyncService.vaultedFileFromEntry(e, vaultPath: vp));
-        }
-        onProgress?.call(RestoreProgress(restored, live.length, bytes));
-      } finally {
+        final stagingRelative =
+            RestoreTransaction.stagingRelativePath(txId, i, hash);
+        final staging = File(
+          RestoreTransaction.resolveRelative(vaultRoot, stagingRelative),
+        );
+        await staging.parent.create(recursive: true);
+        var staged = false;
         try {
-          if (await staging.exists()) await staging.delete();
-        } catch (_) {
-          // Best-effort cleanup of the staging file.
+          final blob = await downloadBlob(hash, staging);
+          if (blob == null) {
+            skipped++;
+            continue;
+          }
+          if (blob.sha256 != hash) {
+            throw StateError(
+                'Blob hash mismatch for ${e.originalName ?? e.id}');
+          }
+          if (blob.bytes != await staging.length()) {
+            throw StateError(
+                'Staged blob size mismatch for ${e.originalName ?? e.id}');
+          }
+          if (isCancelled?.call() ?? false) throw const RestoreCancelled();
+
+          final destination = File(vp);
+          if (await destination.exists()) {
+            // Keep an identical payload already in place; never overwrite a
+            // destination that contains different data.
+            if (await _hashFile(destination, isCancelled) != hash) {
+              throw StateError(
+                  'Destination collision for ${e.originalName ?? e.id}');
+            }
+          }
+
+          final existingIndex = existingFiles.indexWhere((f) => f.id == e.id);
+          String? supersededRelative;
+          if (existingIndex >= 0) {
+            final old = existingFiles[existingIndex];
+            if (old.vaultPath != vp) {
+              supersededRelative = RestoreTransaction.relativePathUnder(
+                  vaultRoot, old.vaultPath);
+            }
+          }
+          final vf = SyncService.vaultedFileFromEntry(e, vaultPath: vp);
+          entries.add(RestoreTransactionEntry(
+            id: e.id,
+            contentHash: hash,
+            stagingRelative: stagingRelative,
+            destinationRelative: destinationRelative,
+            supersededRelative: supersededRelative,
+            fileJson: vf.toJson(),
+          ));
+          bytes += blob.bytes;
+          restored++;
+          staged = true;
+          onProgress?.call(RestoreProgress(restored, live.length, bytes));
+        } finally {
+          if (!staged) {
+            try {
+              if (await staging.exists()) await staging.delete();
+            } catch (_) {
+              // Best-effort cleanup of the failed staging file.
+            }
+          }
         }
       }
-    }
-
-    return RestoreImportResult(
-      refreshed,
-      DesktopRestoreReport(
+      return _PreparedSnapshot(
+        entries: entries,
         restored: restored,
         skipped: skipped,
         bytes: bytes,
         fileCount: live.length,
-      ),
-    );
+      );
+    } catch (_) {
+      for (final entry in entries) {
+        try {
+          final staging = File(
+            RestoreTransaction.resolveRelative(
+                vaultRoot, entry.stagingRelative),
+          );
+          if (await staging.exists()) await staging.delete();
+        } catch (_) {
+          // Best-effort rollback of blobs staged before the failure.
+        }
+      }
+      rethrow;
+    }
   }
 
   static Future<String> _hashFile(
@@ -607,4 +737,20 @@ class RestoreController {
     }
     return hasher.close();
   }
+}
+
+class _PreparedSnapshot {
+  const _PreparedSnapshot({
+    required this.entries,
+    required this.restored,
+    required this.skipped,
+    required this.bytes,
+    required this.fileCount,
+  });
+
+  final List<RestoreTransactionEntry> entries;
+  final int restored;
+  final int skipped;
+  final int bytes;
+  final int fileCount;
 }

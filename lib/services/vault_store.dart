@@ -40,6 +40,7 @@ class VaultStore implements LocalStore {
   static const String decoyFolderName = '.locker_decoy';
   static const String foldersKey = 'vault_folders';
   static const String reEncryptJournalKey = 'reencrypt_journal';
+  static const String restoreJournalKey = 'desktop_restore_journal';
   static String recentlyDeletedKey(bool isDecoy) =>
       isDecoy ? 'vault_recently_deleted_decoy' : 'vault_recently_deleted';
 
@@ -464,6 +465,92 @@ class VaultStore implements LocalStore {
     );
   }
 
+  /// Strictly parse the legacy index for a restore commit. Unlike
+  /// [_readLegacyFileIndex], corrupt data throws instead of turning into an
+  /// empty list that could erase unrelated entries.
+  Future<List<VaultedFile>> _readLegacyFileIndexStrict() async {
+    final raw = await _storage.read(key: vaultIndexKey);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List<dynamic>) {
+        throw const FormatException('index is not a JSON list');
+      }
+      return decoded
+          .map((row) =>
+              VaultedFile.fromJson(Map<String, dynamic>.from(row as Map)))
+          .toList();
+    } catch (e) {
+      throw StateError('Vault index is unreadable; restore was not committed');
+    }
+  }
+
+  static String _indexSignature(List<VaultedFile> files) {
+    final rows = files.map((f) => jsonEncode(f.toJson())).toList()..sort();
+    return rows.join('\n');
+  }
+
+  /// Commit a restore to the file index without first mutating the live cache.
+  /// All current unrelated entries from both backends are preserved and the
+  /// restored entries replace by id. The legacy index is written and verified,
+  /// then (when attached) PB is reconciled and verified. Any failure throws,
+  /// leaving the restore journal in place so startup/retry can roll forward.
+  Future<List<VaultedFile>> commitRestoredFiles(
+      List<VaultedFile> restored) async {
+    final legacy = await _readLegacyFileIndexStrict();
+    final pb = pbStore;
+    var pbFiles = const <VaultedFile>[];
+    if (pb != null) {
+      try {
+        pbFiles = await pb.loadFileIndex(forceReload: true);
+      } catch (e) {
+        throw StateError(
+            'Could not read the metadata sidecar; restore was not committed');
+      }
+    }
+
+    final merged = mergeFileLists(legacy, pbFiles);
+    for (final file in restored) {
+      final index = merged.indexWhere((f) => f.id == file.id);
+      if (index >= 0) {
+        merged[index] = file;
+      } else {
+        merged.add(file);
+      }
+    }
+
+    await _writeLegacyFileIndex(
+      files: merged,
+      isDecoy: false,
+      strict: true,
+      allowEmpty: true,
+    );
+    final verifiedLegacy = await _readLegacyFileIndexStrict();
+    if (_indexSignature(verifiedLegacy) != _indexSignature(merged)) {
+      throw StateError('Legacy index verification failed after restore');
+    }
+
+    if (pb != null) {
+      final previousCache = pb.cachedFiles;
+      pb.cachedFiles = merged;
+      try {
+        await pb.saveFileIndex();
+        final verifiedPb = await pb.loadFileIndex(forceReload: true);
+        if (_indexSignature(verifiedPb) != _indexSignature(merged)) {
+          throw StateError(
+              'Metadata sidecar index verification failed after restore');
+        }
+      } catch (e) {
+        pb.cachedFiles = previousCache;
+        rethrow;
+      }
+    }
+
+    cachedFiles = List<VaultedFile>.of(merged);
+    _nonDecoyDiverged = false;
+    return merged;
+  }
+
   /// Write the legacy secure-storage JSON index. `unionWithLegacy` (PB
   /// outage fallback) keeps legacy-only entries alive instead of clobbering
   /// them with a cache snapshot PB never received — only when their blob
@@ -836,6 +923,7 @@ class VaultStore implements LocalStore {
       cachedFolders = null;
       cachedTags = null;
       await _storage.delete(key: vaultIndexKey);
+      await _storage.delete(key: restoreJournalKey);
       await _storage.delete(key: albumsKey);
       await _storage.delete(key: foldersKey);
       await _storage.delete(key: tagsKey);
