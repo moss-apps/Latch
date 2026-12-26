@@ -15,7 +15,7 @@ a review of the current Flutter app; all timings are targets, not measurements.
 | 0 | This document | Done |
 | 1 | Performance profiling and baseline measurements | Planned |
 | 2 | Authentication and unlock optimization | Planned |
-| 3 | Vault initialization and file loading optimization | Planned |
+| 3 | Vault initialization and file loading optimization | Done |
 | 4 | Shared security interface components | Planned |
 | 5 | PIN and password setup redesign | Planned |
 | 6 | Fingerprint setup and fallback improvements | Planned |
@@ -228,7 +228,7 @@ Status: **Planned**
 
 ### Phase 4: Vault loading
 
-Status: **Planned**
+Status: **Done** (2026-12-26)
 
 - Show the first file listing as soon as it's available.
 - Load thumbnails on demand for visible items.
@@ -236,6 +236,13 @@ Status: **Planned**
 - Remove the duplicate file load when PocketBase activates.
 - Don't block the first interactive frame on optional services.
 - Clear session data properly on lock.
+
+Implemented with a two-stage vault initialization (file index and settings first,
+secondary indexes after the first listing frame), viewport-gated encrypted
+thumbnails, deferred PocketBase/secondary-index/update/What's New/recovery
+maintenance work, reuse of the refreshed PocketBase file index instead of a
+second load, post-frame startup of optional platform services, and lock cleanup
+that stops PocketBase and drops all in-memory vault metadata caches.
 
 ### Phase 5: Perceived speed
 
