@@ -4,8 +4,9 @@ This doc tracks two connected improvements to Latch: a consistent interface for
 setting up PIN, password, and fingerprint, and making vault unlock with PIN or
 password fast. It's a working plan, not a description of shipped behavior.
 
-No implementation has started. The code references and findings below come from
-a review of the current Flutter app; all timings are targets, not measurements.
+Work has started: Phase 4 (vault loading) is Done. The code references and
+findings below come from a review of the current Flutter app; all timings are
+targets, not measurements.
 
 ## Status
 
@@ -13,20 +14,24 @@ a review of the current Flutter app; all timings are targets, not measurements.
 |---|---|---|
 | 0 | Codebase review and plan | Done |
 | 0 | This document | Done |
-| 1 | Performance profiling and baseline measurements | Planned |
-| 2 | Authentication and unlock optimization | Planned |
-| 3 | Vault initialization and file loading optimization | Done |
-| 4 | Shared security interface components | Planned |
-| 5 | PIN and password setup redesign | Planned |
-| 6 | Fingerprint setup and fallback improvements | Planned |
-| 7 | Security settings and unlock screen refinement | Planned |
-| 8 | Regression, accessibility, and performance testing | Planned |
+| 1 | Performance profiling and baseline measurements | Deferred |
+| 2 | Input responsiveness | Planned |
+| 3 | Authentication | Planned |
+| 4 | Vault loading | Done (2026-12-26) |
+| 5 | Perceived speed | Planned |
+| 6 | Shared security interface components | Planned |
+| 7 | PIN and password setup redesign | Planned |
+| 8 | Fingerprint setup and fallback improvements | Planned |
+| 9 | Security settings and unlock screen refinement | Planned |
+| 10 | Regression, accessibility, and performance testing | Planned |
 
 Status values: **Planned** (agreed, not started), **Ongoing** (in progress),
 **Done** (finished and verified), **Deferred** (intentionally postponed),
 **Blocked** (waiting on a decision, device, or dependency).
 
-Nothing is Ongoing, Deferred, or Blocked yet. Update this table as work moves.
+Phase 1 is **Deferred**: the unlock slowdown is already confirmed in normal use,
+so baseline profiling is skipped to get to the fixes sooner. Nothing is Ongoing
+or Blocked. Update this table as work moves.
 
 ## Goals
 
@@ -63,7 +68,7 @@ Submit credential
   → PocketBase start + activation, then another file load (when enabled)
 ```
 
-Things worth profiling, with where they live:
+Things to check while optimizing, with where they live:
 
 | Area | What we saw | Where |
 |---|---|---|
@@ -73,7 +78,8 @@ Things worth profiling, with where they live:
 | Vault startup | Vault initialization is awaited before the file listing loads; PocketBase activation triggers a second load | `lib/screens/gallery_vault_screen.dart` `_initializeVault`, `_startPocketBase` |
 | Input feel | PIN widget and unlock screen rebuild the whole screen on state changes | `lib/widgets/pin_input_widget.dart`, `lib/screens/unlock_screen.dart` |
 
-These are suspected bottlenecks, not confirmed ones. Phase 1 decides.
+These are suspected bottlenecks. The overall slowdown is confirmed in use;
+baseline profiling (Phase 1) is deferred, so verify each suspect as its fix lands.
 
 ## Interface plan
 
@@ -196,12 +202,15 @@ a glance. Setup and change flows share the same widgets.
 
 ### Phase 1: Measure
 
-Status: **Planned**
+Status: **Deferred**
 
-- Dev-only timing marks: launch → unlock screen, input latency per digit/keystroke,
-  credential verification, master-key unlock, vault init, first file, first
-  interactive frame, thumbnail load.
-- Profile and release builds on physical devices, small and large vaults.
+Skipped because the unlock slowdown is already confirmed in normal use. If
+needed later, add dev-only timing marks and profile physical devices:
+
+- Launch → unlock screen, input latency per digit/keystroke, credential
+  verification, master-key unlock, vault init, first file, first interactive
+  frame, thumbnail load.
+- Profile and release builds, small and large vaults.
 - Never log credentials, keys, filenames, or other vault content.
 
 ### Phase 2: Input responsiveness
@@ -255,7 +264,8 @@ Status: **Planned**
 
 ## Targets
 
-Initial engineering goals; revisit after Phase 1 baselines.
+Initial engineering goals. With Phase 1 deferred, check them during Phase 10
+testing and adjust only from measured results.
 
 | Interaction | Target |
 |---|---:|
@@ -288,7 +298,8 @@ Track median and 95th percentile, not just best case.
 
 1. Should new vaults require a PIN or password before fingerprint can be
    enabled, and how do existing biometric-only users migrate?
-2. Which performance numbers count as "done" once Phase 1 provides baselines?
+2. With Phase 1 deferred, do the targets above count as the acceptance bar for
+   Phase 10?
 3. Is the PIN keypad shared with the unlock screen from the start, or after the
    unlock refactor?
 
