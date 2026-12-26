@@ -66,6 +66,8 @@ class VaultService {
   // Wire late back-edges once everything's constructed. Tests hit this via
   // the implicit first call to any forwarded method.
   bool _wired = false;
+  bool _fileIndexInitialized = false;
+  bool get isFileIndexInitialized => _fileIndexInitialized;
   void _wire() {
     if (_wired) return;
     _thumbnails.fileService = _files;
@@ -77,7 +79,11 @@ class VaultService {
 
   // ---- Lifecycle ----
 
-  Future<void> initialize() async {
+  /// Critical startup path: keys, vault directory, pending restore recovery,
+  /// the file listing and settings. Secondary index caches can be loaded
+  /// afterwards with [initializeSecondaryIndexes] without delaying the first
+  /// file listing.
+  Future<void> initializeFileIndex() async {
     await _encryptionService.initialize();
     await _store.ensureVaultDirectory();
     try {
@@ -89,11 +95,23 @@ class VaultService {
       debugPrint('[restore] pending transaction recovery deferred: $e');
     }
     await _store.loadFileIndex();
-    await _store.loadAlbums();
-    await _store.loadFolders();
-    await _store.loadTags();
     await _store.loadSettings();
+    _fileIndexInitialized = true;
     _wire();
+  }
+
+  /// Nonessential index caches loaded after the first file listing is shown.
+  Future<void> initializeSecondaryIndexes() async {
+    await Future.wait([
+      _store.loadAlbums(),
+      _store.loadFolders(),
+      _store.loadTags(),
+    ]);
+  }
+
+  Future<void> initialize() async {
+    await initializeFileIndex();
+    await initializeSecondaryIndexes();
   }
 
   /// P4.2: route the non-decoy index through the PocketBase sidecar (PB
@@ -101,10 +119,13 @@ class VaultService {
   /// Runs the one-time legacy migration, then reloads every cache from PB.
   /// No-op when the sidecar isn't running. Call only after the vault is
   /// unlocked (the DAOs need the master key).
-  Future<void> activatePocketBase() async {
+  ///
+  /// Returns the refreshed non-decoy file list when PB became active so the
+  /// caller can publish it without loading the same files a second time.
+  Future<List<VaultedFile>?> activatePocketBase() async {
     final generation = _encryptionService.cacheGeneration;
     final client = PocketBaseRuntime.instance.client;
-    if (client == null) return;
+    if (client == null) return null;
     final masterKey = await _encryptionService.getMasterKey();
     final pb = PocketBaseStore(
         client: client,
@@ -115,7 +136,7 @@ class VaultService {
       pending = await RestoreTransaction.load(_store);
     } catch (e) {
       debugPrint('[restore] pending transaction unreadable; PB deferred: $e');
-      return;
+      return null;
     }
     if (pending != null) {
       _store.pbStore = pb;
@@ -124,17 +145,18 @@ class VaultService {
       } catch (e) {
         _store.pbStore = null;
         debugPrint('[restore] PB transaction recovery deferred: $e');
-        return;
+        return null;
       }
     }
     await migrateLegacyIndex(pb);
-    if (!_encryptionService.isCurrentSession(generation)) return;
+    if (!_encryptionService.isCurrentSession(generation)) return null;
     _store.pbStore = pb;
     // Resurrect legacy-only entries (written while the sidecar was down in
     // an earlier session) before PB becomes the load source — otherwise
     // they'd never surface again.
     await _store.healLegacyDivergence();
     await refresh();
+    return _store.cachedFiles;
   }
 
   /// Loads indexes without initializing encryption (test-only).
@@ -149,6 +171,7 @@ class VaultService {
     _store.cachedFolders = await _store.loadFolders(forceReload: true);
     _store.cachedTags = await _store.loadTags(forceReload: true);
     _store.cachedSettings = await _store.loadSettings();
+    _fileIndexInitialized = true;
   }
 
   // ---- Files ----
@@ -343,7 +366,8 @@ class VaultService {
       _files.cleanupTemp(throwOnError: throwOnError);
 
   void detachSessionStore() {
-    _store.pbStore = null;
+    _fileIndexInitialized = false;
+    _store.clearSessionCaches();
     clearThumbnailCache();
   }
 

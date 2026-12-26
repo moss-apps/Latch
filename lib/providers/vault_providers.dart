@@ -243,11 +243,22 @@ final fileByIdProvider =
 class VaultNotifier extends Notifier<AsyncValue<List<VaultedFile>>> {
   @override
   AsyncValue<List<VaultedFile>> build() {
-    loadFiles();
+    // During cold start the gallery drives the first load explicitly after the
+    // critical file index is ready. Rebuilds caused by provider invalidation
+    // still reload automatically once the index has been initialized.
+    if (_vaultService.isFileIndexInitialized) {
+      loadFiles();
+    }
     return const AsyncValue.loading();
   }
 
   VaultService get _vaultService => ref.read(vaultServiceProvider);
+
+  /// Publishes an already refreshed file list (for example after PocketBase
+  /// activates) without triggering a duplicate index load.
+  void replaceFiles(List<VaultedFile> files) {
+    state = AsyncValue.data(files);
+  }
 
   Future<void> loadFiles() async {
     state = const AsyncValue.loading();

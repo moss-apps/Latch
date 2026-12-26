@@ -11,10 +11,12 @@ import 'package:locker/widgets/encrypted_thumbnail.dart';
 
 class _FakeVaultService extends VaultService {
   int thumbnailCalls = 0;
+  final List<String> requestedIds = [];
 
   @override
   Future<Uint8List?> getThumbnailBytes(VaultedFile file) async {
     thumbnailCalls++;
+    requestedIds.add(file.id);
     return null;
   }
 }
@@ -77,6 +79,73 @@ void main() {
     final service = await pumpThumbnail(tester, hideEncryptedThumbnails: false);
 
     expect(service.thumbnailCalls, 1);
+  });
+
+  testWidgets(
+      'offscreen encrypted thumbnails load only once scrolled into view',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final service = _FakeVaultService();
+    final files = List.generate(
+      10,
+      (i) => VaultedFile(
+        id: 'item-$i',
+        originalName: 'item-$i.jpg',
+        vaultPath: '/tmp/item-$i.jpg.enc',
+        type: VaultedFileType.image,
+        mimeType: 'image/jpeg',
+        fileSize: 10,
+        dateAdded: DateTime.utc(2024),
+        isEncrypted: true,
+        encryptionIv: 'iv',
+      ),
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          vaultServiceProvider.overrideWithValue(service),
+          vaultSettingsProvider.overrideWith(
+            (_) async => const VaultSettings(),
+          ),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: Column(
+                children: [
+                  for (final item in files)
+                    SizedBox(
+                      width: 400,
+                      height: 100,
+                      child: EncryptedThumbnail(file: item),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(service.thumbnailCalls, greaterThan(0));
+    expect(service.thumbnailCalls, lessThan(files.length));
+    expect(service.requestedIds, contains('item-0'));
+    expect(service.requestedIds, isNot(contains('item-9')));
+
+    await tester.drag(
+      find.byType(SingleChildScrollView),
+      const Offset(0, -650),
+    );
+    await tester.pumpAndSettle();
+
+    expect(service.requestedIds, contains('item-9'));
+    expect(service.thumbnailCalls, greaterThan(files.length - 4));
   });
 
   test('hideEncryptedThumbnails survives settings JSON round-trip', () {

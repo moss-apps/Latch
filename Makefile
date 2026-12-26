@@ -64,9 +64,10 @@ clean:
 ## latchd receives as-stored vault payloads into latch-backup/.
 LATCHD_MODULE := latchd
 LATCHD_BIN    := latchd/latchd
-## Release version: the app-version tag at HEAD (0.x.y-beta.z, same as
-## mobile), else "dev". Exact match so dirty checkouts never stamp.
-LATCHD_VERSION ?= $(shell v=$$(git describe --tags --exact-match --match '0.*' 2>/dev/null); echo $${v:-dev})
+## Release version: the app-version tag at HEAD (e.g. 0.x.y-beta.z or
+## 1.x.y[-rc.z], same as mobile), else "dev". Exact match so dirty
+## checkouts never stamp.
+LATCHD_VERSION ?= $(shell v=$$(git describe --tags --exact-match --match '[0-9]*' 2>/dev/null); echo $${v:-dev})
 
 .PHONY: latchd-test latchd-web latchd-release latchd-installer legal-sync clean-latchd
 
@@ -90,7 +91,7 @@ latchd-web:
 	cd $(LATCHD_MODULE)/web-src && npm install && npm run build
 
 ## Cross-build release artifacts into dist/ — the same set the
-## release-latchd.yml workflow attaches on latchd-v* tags. Run at a tag.
+## release-latchd.yml workflow attaches on app-version tags. Run at a tag.
 latchd-release: legal-sync
 	@set -e; mkdir -p dist; \
 	for target in linux/amd64 linux/arm64 windows/amd64; do \

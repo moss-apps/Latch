@@ -15,6 +15,72 @@ class EncryptedThumbnail extends ConsumerStatefulWidget {
 
 class _EncryptedThumbnailState extends ConsumerState<EncryptedThumbnail> {
   Future<Uint8List?>? _future;
+  ScrollableState? _scrollable;
+  ScrollPosition? _scrollPosition;
+  Size _screenSize = Size.zero;
+  bool _isVisible = false;
+  bool _visibilityCheckScheduled = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final scrollable = Scrollable.maybeOf(context);
+    if (!identical(_scrollable, scrollable)) {
+      _scrollPosition?.removeListener(_scheduleVisibilityCheck);
+      _scrollable = scrollable;
+      _scrollPosition = scrollable?.position;
+      _scrollPosition?.addListener(_scheduleVisibilityCheck);
+    }
+    _screenSize = MediaQuery.maybeSizeOf(context) ?? Size.zero;
+    _scheduleVisibilityCheck();
+  }
+
+  @override
+  void didUpdateWidget(covariant EncryptedThumbnail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.file.id != widget.file.id) {
+      _future = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _scrollPosition?.removeListener(_scheduleVisibilityCheck);
+    super.dispose();
+  }
+
+  void _scheduleVisibilityCheck() {
+    if (_visibilityCheckScheduled) return;
+    _visibilityCheckScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _visibilityCheckScheduled = false;
+      _updateVisibility();
+    });
+  }
+
+  void _updateVisibility() {
+    if (!mounted) return;
+    final renderObject = context.findRenderObject();
+    if (renderObject is! RenderBox ||
+        !renderObject.attached ||
+        !renderObject.hasSize) {
+      return;
+    }
+    var visible = renderObject.localToGlobal(Offset.zero) & renderObject.size;
+    if (_screenSize.width > 0 && _screenSize.height > 0) {
+      visible = visible.intersect(Offset.zero & _screenSize);
+    }
+    final scrollBox = _scrollable?.context.findRenderObject();
+    if (scrollBox is RenderBox && scrollBox.attached && scrollBox.hasSize) {
+      visible = visible.intersect(
+        scrollBox.localToGlobal(Offset.zero) & scrollBox.size,
+      );
+    }
+    final isVisible = visible.width > 0 && visible.height > 0;
+    if (isVisible != _isVisible && mounted) {
+      setState(() => _isVisible = isVisible);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -26,6 +92,12 @@ class _EncryptedThumbnailState extends ConsumerState<EncryptedThumbnail> {
       return const _ThumbLoading();
     }
     if (settings.value?.hideEncryptedThumbnails ?? false) {
+      return _ThumbPlaceholder(type: widget.file.type);
+    }
+
+    // Grid/list children can be built while still in the cache extent. Only
+    // decrypt thumbnails once the item actually intersects the viewport.
+    if (!_isVisible) {
       return _ThumbPlaceholder(type: widget.file.type);
     }
 

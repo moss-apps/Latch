@@ -13,6 +13,7 @@ import '../providers/vault_providers.dart';
 import '../providers/smart_collection_providers.dart';
 import '../providers/operation_provider.dart';
 import '../services/auto_kill_service.dart';
+import '../services/vault_service.dart';
 import '../services/pb/pocketbase_runtime.dart';
 import '../services/gallery_file_query.dart';
 import '../services/gallery_import_coordinator.dart';
@@ -83,8 +84,9 @@ class _GalleryVaultScreenState extends ConsumerState<GalleryVaultScreen> {
   }
 
   Future<void> _initializeVault() async {
+    final vault = ref.read(vaultServiceProvider);
     try {
-      await ref.read(vaultServiceProvider).initialize();
+      await vault.initializeFileIndex();
     } catch (e) {
       if (mounted) debugPrint('[Vault] initialization failed: $e');
       return;
@@ -92,14 +94,28 @@ class _GalleryVaultScreenState extends ConsumerState<GalleryVaultScreen> {
     if (!mounted) return;
     ref.read(isDecoyModeProvider.notifier).state =
         ref.read(decoyServiceProvider).isDecoyModeActive;
-    ref.read(vaultNotifierProvider.notifier).loadFiles();
-    if (!ref.read(isDecoyModeProvider)) unawaited(_startPocketBase());
+    await ref.read(vaultNotifierProvider.notifier).loadFiles();
+    if (!mounted) return;
 
+    // Everything below is nonessential for the first file listing. Wait for
+    // the listing frame to paint before touching secondary indexes, update /
+    // what's-new checks, or the PocketBase sidecar.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       WhatsNewService.instance.startRemoteRefresh();
-      _maybeShowWhatsNew();
+      unawaited(_maybeShowWhatsNew());
+      unawaited(_initializeSecondaryIndexes(vault));
     });
+  }
+
+  Future<void> _initializeSecondaryIndexes(VaultService vault) async {
+    try {
+      await vault.initializeSecondaryIndexes();
+    } catch (e) {
+      debugPrint('[Vault] secondary index loading failed: $e');
+    }
+    if (!mounted || ref.read(isDecoyModeProvider)) return;
+    await _startPocketBase();
   }
 
   Future<void> _startPocketBase() async {
@@ -109,9 +125,11 @@ class _GalleryVaultScreenState extends ConsumerState<GalleryVaultScreen> {
       if (!settings.pbEnabled || !mounted) return;
       await PocketBaseRuntime.instance.start();
       if (!mounted) return;
-      await vault.activatePocketBase();
-      if (!mounted) return;
-      await ref.read(vaultNotifierProvider.notifier).loadFiles();
+      final refreshedFiles = await vault.activatePocketBase();
+      if (!mounted || refreshedFiles == null) return;
+      // activatePocketBase already reloaded the cache; publish that result
+      // instead of loading the same file index a second time.
+      ref.read(vaultNotifierProvider.notifier).replaceFiles(refreshedFiles);
     } catch (e) {
       debugPrint('[PB] activation failed, staying on legacy store: $e');
     }

@@ -66,6 +66,19 @@ class VaultStore implements LocalStore {
   /// Set before reconciling back to PB so PB-only rows aren't deleted.
   bool _nonDecoyDiverged = false;
 
+  /// Drops all in-memory session data on lock. Persisted vault data, files,
+  /// receipts and secure-storage entries are intentionally left untouched.
+  void clearSessionCaches() {
+    pbStore = null;
+    cachedFiles = null;
+    cachedDecoyFiles = null;
+    cachedAlbums = null;
+    cachedFolders = null;
+    cachedTags = null;
+    cachedSettings = null;
+    _nonDecoyDiverged = false;
+  }
+
   /// Read-only secure-storage handle (used by services for the re-encrypt
   /// journal, which lives outside the cached maps).
   Future<String?> read(String key) => _storage.read(key: key);

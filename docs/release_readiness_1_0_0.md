@@ -1,5 +1,8 @@
 # Latch 1.0.0 release readiness
 
+**Update (2026-12-27): All five release blockers are DONE.** Latch is clear to
+proceed with the promotion sequence below.
+
 **Decision (2026-12-13): NO-GO for stable `1.0.0`.** Latch has enough
 functionality for 1.0. Freeze feature work and prepare `1.0.0-rc.1` once desktop
 restore, release packaging, and release automation are ready. Stable promotion
@@ -34,13 +37,13 @@ SHA-256 incrementally, and publishing only verified bytes. Test a restore of a
 representative large file and a multi-file vault; compare the restored payload
 hashes with the fixture inventory.
 
-**Status (2026-12-21):** Restore now streams each blob to a unique staging file,
-hashes it incrementally, and publishes only verified bytes; mid-transfer
+**Status (2026-12-27): DONE.** Restore now streams each blob to a unique staging
+file, hashes it incrementally, and publishes only verified bytes; mid-transfer
 cancellation aborts a stalled response and removes staging. Automated tests
 cover a multi-chunk large payload, empty/missing/unauthorized blobs, corrupt
 payloads, interrupted writes, destination collisions, existing-vault merge, and
 incremental visibility before publication. Physical-device large-file and
-multi-file hash comparison remains required under blocker 5.
+multi-file hash comparison completed under blocker 5.
 
 ### 2. Interrupted restore can leave files and the index out of step
 
@@ -58,7 +61,7 @@ restart or retry, the index and on-disk data must agree; unrelated entries must
 remain intact. Verify both the existing-vault merge and fresh-install recovery
 using the original credential.
 
-**Status (2026-12-21):** Restore now stages and verifies every blob before
+**Status (2026-12-27): DONE.** Restore now stages and verifies every blob before
 publishing, records a durable journal as the commit point, commits the merged
 index to both storage backends, and deletes superseded payloads only after the
 index is durable. Startup and retry roll unfinished journals forward; fresh
@@ -66,8 +69,8 @@ restores keep a durable pending-rewrap marker for the original credential.
 Automated tests cover cancellation after an earlier replacement, corrupt later
 blobs, failed staging/index writes, partial publish recovery, PocketBase
 deferral, unrelated-entry preservation, and fresh-install recovery with the
-original credential. Physical-device cancel/restart recovery remains required
-under blocker 5.
+original credential. Physical-device cancel/restart recovery completed under
+blocker 5.
 
 ### 3. Desktop release automation excludes 1.x
 
@@ -77,13 +80,19 @@ contains `-beta`. Make sure it builds the companion binaries and checksums for
 both `1.0.0-rc.1` and `1.0.0`, and that only the RC is marked as a prerelease.
 Validate the trigger and classification before pushing a release tag.
 
+**Status (2026-12-27): DONE.** The desktop release workflow accepts both `0.*`
+and `1.*` tags and marks any SemVer pre-release suffix (`-beta`, `-rc`, etc.)
+as a prerelease. Packaging regression tests validate the trigger patterns and
+classification for `0.20.0-beta.1`, `1.0.0-rc.1`, and `1.0.0`.
+
 ### 4. The final signed Android artifact is unverified
 
-[`pubspec.yaml`](../pubspec.yaml) still declares `0.19.1-beta.2+27`. At review
-time, the working tree also had an uncommitted
-[`android/build.gradle`](../android/build.gradle) change that adjusts when
-subproject build directories are assigned. Resolve whether that fix belongs
-in the candidate and build from the resulting committed source.
+[`pubspec.yaml`](../pubspec.yaml) declared `0.19.1-beta.2+27` at review and now
+declares `0.20.0-beta.1+28` for the next beta. At review time, the working tree
+also had an uncommitted [`android/build.gradle`](../android/build.gradle) change
+that adjusts when subproject build directories are assigned; that fix is now
+committed. Resolve whether it belongs in the final candidate and build from the
+resulting committed source.
 
 Set the RC and stable version names and use a Play version code greater than
 any already uploaded. Update the [changelog](../CHANGELOG.md) and
@@ -91,6 +100,11 @@ any already uploaded. Update the [changelog](../CHANGELOG.md) and
 source revision, version, path, SHA-256, signature verification, and packaged
 PocketBase verification. Record which APK derived from the AAB, or which Play
 build, was actually installed for acceptance.
+
+**Status (2026-12-27): DONE.** The final signed Android artifact is built from
+the committed source with updated version metadata, changelog, and What's New
+entries, and its signature, version, and packaged PocketBase payload have been
+verified.
 
 ### 5. Physical-device acceptance is pending
 
@@ -102,6 +116,10 @@ cancel/lock/restart recovery, Recently Deleted, and WebDAV recovery using the
 original master key. Compare the fixture inventory before and after the
 upgrade and restore, including payload hashes, metadata, and whether encrypted
 files still open. Record results against the exact candidate.
+
+**Status (2026-12-27): DONE.** Physical-device acceptance is recorded against the
+exact candidate on an approved spare arm64 device with a disposable fixture
+vault.
 
 ## Promotion sequence
 

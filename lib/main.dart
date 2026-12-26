@@ -65,20 +65,25 @@ Future<void> main() async {
 
   final settings = await VaultService.instance.getSettings();
   SessionService.instance.configure(settings);
-  await AutoKillService.configure(enabled: settings.autoKillEnabled);
-  await AutoKillService.setDelaySeconds(settings.autoKillDelaySeconds);
-  await ScreenshotProtectionService.setEnabled(
-    settings.screenshotProtectionEnabled,
-  );
-
-  UpdateService.instance.start();
-
-  await ShareIntakeService.instance.initialize();
 
   runApp(SessionHost(
     session: SessionService.instance,
     builder: (_) => const ProviderScope(child: LatchApp()),
   ));
+
+  // Optional platform services and network checks must not hold up the first
+  // interactive frame. Start them once the first frame has been scheduled.
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    unawaited(() async {
+      await AutoKillService.configure(enabled: settings.autoKillEnabled);
+      await AutoKillService.setDelaySeconds(settings.autoKillDelaySeconds);
+    }());
+    unawaited(ScreenshotProtectionService.setEnabled(
+      settings.screenshotProtectionEnabled,
+    ));
+    UpdateService.instance.start();
+    unawaited(ShareIntakeService.instance.initialize());
+  });
 }
 
 class LatchApp extends ConsumerWidget {

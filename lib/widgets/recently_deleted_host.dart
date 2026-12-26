@@ -26,8 +26,10 @@ class RecentlyDeletedHost extends ConsumerStatefulWidget {
 
 class _RecentlyDeletedHostState extends ConsumerState<RecentlyDeletedHost>
     with WidgetsBindingObserver {
+  static const _startupDelay = Duration(seconds: 2);
   Timer? _timer;
   bool _running = false;
+  bool _startupDelayPending = true;
   late final RecentlyDeletedService _recovery;
 
   @override
@@ -57,13 +59,21 @@ class _RecentlyDeletedHostState extends ConsumerState<RecentlyDeletedHost>
   void _schedule() {
     if (!mounted || _running) return;
     _timer?.cancel();
-    if (SessionService.instance.isUnlocked) {
-      _timer = Timer(Duration.zero, _maintain);
+    if (!SessionService.instance.isUnlocked) {
+      _startupDelayPending = true;
+      return;
     }
+    // Keep startup / post-unlock maintenance off the critical first frame;
+    // later expiry and listener-driven runs stay immediate.
+    _timer = Timer(
+      _startupDelayPending ? _startupDelay : Duration.zero,
+      _maintain,
+    );
   }
 
   Future<void> _maintain() async {
     if (!mounted || _running || !SessionService.instance.isUnlocked) return;
+    _startupDelayPending = false;
     _running = true;
     try {
       final vault = ref.read(vaultServiceProvider);

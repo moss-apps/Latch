@@ -1,13 +1,13 @@
 name: Release latchd
 
-# App-version releases (tag 0.x.y-beta.z, same number as the mobile
-# release — Latch itself ships via Google Play now). The web UI dist is
-# committed, so this is a pure Go build — no Node toolchain. The What's
-# New body is the maintainer's changelog; latchd install notes are
-# appended, never replaced (append_body).
+# App-version releases (tags like 0.x.y-beta.z or 1.x.y[-rc.z], same
+# number as the mobile release — Latch itself ships via Google Play now).
+# The web UI dist is committed, so this is a pure Go build — no Node
+# toolchain. The What's New body is the maintainer's changelog; latchd
+# install notes are appended, never replaced (append_body).
 on:
   push:
-    tags: ['0.*']
+    tags: ['0.*', '1.*']
 
 permissions:
   contents: read
@@ -95,7 +95,8 @@ jobs:
           name: v${{ github.ref_name }}
           files: dist/*
           append_body: true
-          prerelease: ${{ contains(github.ref_name, '-beta') }}
+          # SemVer pre-release suffixes (-beta.N, -rc.N) are prereleases.
+          prerelease: ${{ contains(github.ref_name, '-') }}
           body: |
             ## Desktop companion (latchd)
 
