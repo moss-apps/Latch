@@ -133,7 +133,7 @@ curl -fsSL https://raw.githubusercontent.com/moss-apps/Latch/HEAD/scripts/instal
 ```
 
 Installer overrides: `LATCHD_BINDIR` (install directory), `LATCHD_VERSION` (pin
-a release tag, e.g. `0.19.1-beta.2`), and `LATCHD_REPO` (use a fork).
+a release tag, e.g. `0.20.0-beta.1`), and `LATCHD_REPO` (use a fork).
 
 **Windows**: download `latchd-windows-amd64.exe` from
 [releases](https://github.com/moss-apps/Latch/releases).

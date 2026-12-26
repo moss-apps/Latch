@@ -1,4 +1,36 @@
 {
+  "0.20.0-beta.1": [
+    {
+      "title": "Desktop Backup",
+      "items": [
+        {
+          "icon": "folder_outlined",
+          "title": "Large backups stream",
+          "description": "The phone hashes files on a worker isolate and uploads straight from disk, so large vaults no longer exhaust memory during pairing."
+        },
+        {
+          "icon": "system_update_outlined",
+          "title": "Safer, recoverable restores",
+          "description": "Restores stream and verify each file before publishing, and interrupted transfers recover without leaving files and the index out of step."
+        }
+      ]
+    },
+    {
+      "title": "Security & reliability",
+      "items": [
+        {
+          "icon": "shield_outlined",
+          "title": "Clearer security notices",
+          "description": "Updated hiding, encryption, HTTP pairing, and restore disclosures. Legal version 2 asks for renewed consent."
+        },
+        {
+          "icon": "lock_outlined",
+          "title": "Cleaner pairing shutdown",
+          "description": "Completed pairing sessions now close idle connections promptly."
+        }
+      ]
+    }
+  ],
   "0.19.1-beta.2": [
     {
       "title": "File Browsing",

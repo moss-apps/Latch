@@ -2,7 +2,7 @@
 
 Notable changes to Latch.
 
-## Unreleased
+## 0.20.0-beta.1
 
 ### Desktop Backup
 - **Large backups stream instead of buffering** — the phone hashes each vault
@@ -10,6 +10,14 @@ Notable changes to Latch.
   longer runs the Dart heap out of memory during pairing. Files that change
   mid-backup fail with a retryable message, and a keepalive holds the pairing
   session open while a long preparation or upload runs.
+- **Restores stream and verify** — restored blobs stream to staging files while
+  SHA-256 is checked incrementally, and only verified bytes are published, so
+  large files no longer buffer in memory.
+- **Interrupted restores recover** — restore stages and verifies every blob,
+  records a durable journal as the commit point, commits the merged index to
+  both storage backends, and rolls forward on retry or restart. Cancellation,
+  corrupt blobs, and failed writes no longer leave files and the index out of
+  step; fresh installs keep a pending rewrap marker for the original credential.
 
 ### Release safety
 - Corrected security/privacy disclosures: hiding is not encryption, backups
@@ -22,6 +30,8 @@ Notable changes to Latch.
   commands do not install applications or authorize release publication.
 - Closed pairing sessions now drain idle keep-alive connections instead of
   leaving an accepted connection able to issue further requests.
+- Desktop release automation now publishes `0.*` and `1.*` app-version tags and
+  marks any SemVer pre-release suffix (beta, rc) as a prerelease.
 
 ## 0.19.1-beta.2
 

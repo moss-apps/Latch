@@ -5,7 +5,7 @@
 # Usage:
 #	curl -fsSL https://raw.githubusercontent.com/moss-apps/Latch/HEAD/scripts/install-latchd.sh | sh
 #
-# Overrides: LATCHD_REPO, LATCHD_VERSION (an app-version tag, e.g. 0.19.1-beta.2), LATCHD_BINDIR.
+# Overrides: LATCHD_REPO, LATCHD_VERSION (an app-version tag, e.g. 0.20.0-beta.1), LATCHD_BINDIR.
 set -eu
 
 REPO="${LATCHD_REPO:-moss-apps/Latch}"
@@ -30,15 +30,16 @@ esac
 command -v curl >/dev/null 2>&1 || fail "curl is required"
 
 if [ -z "$VERSION" ]; then
-	# Release tags carry the mobile version (0.x.y-beta.z); old prefixed
-	# tags (Latch-*, v*, latchd-*) start with a letter and never match.
-	# grep -o keeps document order regardless of compact/pretty JSON.
+	# Release tags carry the mobile version (e.g. 0.x.y-beta.z or
+	# 1.x.y[-rc.z]); old prefixed tags (Latch-*, v*, latchd-*) start with
+	# a letter and never match. grep -o keeps document order regardless of
+	# compact/pretty JSON.
 	VERSION=$(curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=100" |
 		grep -o '"tag_name": *"[^"]*"' |
 		sed -n 's/^"tag_name": *"\([0-9][^"]*\)"$/\1/p' |
 		head -n 1)
 fi
-[ -n "$VERSION" ] || fail "no release found in $REPO (looked for 0.* version tags)"
+[ -n "$VERSION" ] || fail "no release found in $REPO (looked for version tags starting with a digit)"
 
 asset="latchd-$os-$arch"
 base="https://github.com/$REPO/releases/download/$VERSION"

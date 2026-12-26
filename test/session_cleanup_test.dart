@@ -3,9 +3,11 @@ import 'dart:isolate';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:locker/models/vault_settings.dart';
 import 'package:locker/services/encryption_service.dart';
 import 'package:locker/services/session_cleanup.dart';
 import 'package:locker/services/sensitive_isolate.dart';
+import 'package:locker/services/vault_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -175,5 +177,26 @@ void main() {
     expect(await File(destination).exists(), false);
     expect(await File('$destination.tmp').exists(), false);
     expect(await File(source).exists(), true);
+  });
+
+  test('lock clears in-memory vault metadata caches', () async {
+    final vault = VaultService.instance;
+    vault.store.cachedFiles = const [];
+    vault.store.cachedDecoyFiles = const [];
+    vault.store.cachedAlbums = const [];
+    vault.store.cachedFolders = const [];
+    vault.store.cachedTags = const [];
+    vault.store.cachedSettings = const VaultSettings();
+
+    await clearSensitiveSession();
+
+    expect(vault.store.cachedFiles, isNull);
+    expect(vault.store.cachedDecoyFiles, isNull);
+    expect(vault.store.cachedAlbums, isNull);
+    expect(vault.store.cachedFolders, isNull);
+    expect(vault.store.cachedTags, isNull);
+    expect(vault.store.cachedSettings, isNull);
+    expect(vault.store.pbStore, isNull);
+    expect(vault.isFileIndexInitialized, false);
   });
 }
