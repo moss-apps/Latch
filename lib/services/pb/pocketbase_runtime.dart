@@ -52,8 +52,10 @@ class PocketBaseRuntime {
   static const _pidFileName = 'sidecar.pid';
 
   Process? _process;
+  Process? _startingProcess;
   PbClient? _client;
   bool _starting = false;
+  int _generation = 0;
   AppLifecycleListener? _lifecycleListener;
 
   /// Client for the running sidecar; null while stopped or starting.
@@ -69,10 +71,12 @@ class PocketBaseRuntime {
     if (!Platform.isAndroid) return; // binary is arm64 ELF, Android-only
     if (isRunning || _starting) return;
     _starting = true;
+    final generation = ++_generation;
     Process? proc;
     try {
       final nativeLibDir =
           await _channel.invokeMethod<String>('getNativeLibraryDir');
+      if (generation != _generation) return;
       final binary = '$nativeLibDir/$_binaryName';
       if (nativeLibDir == null || !await File(binary).exists()) {
         throw StateError(
@@ -84,31 +88,39 @@ class PocketBaseRuntime {
           '${(await getApplicationSupportDirectory()).path}/pocketbase';
       await Directory(pbDir).create(recursive: true);
       await _sweepOrphan(pbDir);
+      if (generation != _generation) return;
 
       proc = await Process.start(binary, [
         '--dir=$pbDir',
         '--http=127.0.0.1:0',
       ]);
+      if (generation != _generation) {
+        proc.kill(ProcessSignal.sigterm);
+        await proc.exitCode.catchError((_) => -1);
+        return;
+      }
+      _startingProcess = proc;
+      final child = proc;
 
       final parser = PbHandshakeParser();
       final ready = Completer<void>();
       final subs = <StreamSubscription>[
-        proc.stdout
+        child.stdout
             .transform(utf8.decoder)
             .transform(const LineSplitter())
             .listen((line) {
           if (parser.feed(line) && !ready.isCompleted) ready.complete();
         }),
-        proc.stderr.listen((_) {}),
+        child.stderr.listen((_) {}),
       ];
-      unawaited(proc.exitCode.then((code) async {
+      unawaited(child.exitCode.then((code) async {
         if (!ready.isCompleted) {
           ready.completeError(
               StateError('sidecar exited before READY (code $code)'));
           return;
         }
         debugPrint('[PB] sidecar exited (code $code)');
-        await _cleanup(pbDir, subs);
+        await _cleanup(pbDir, subs, child);
       }));
 
       await ready.future.timeout(
@@ -116,38 +128,54 @@ class PocketBaseRuntime {
         onTimeout: () =>
             throw TimeoutException('no READY handshake within 15s'),
       );
+      if (generation != _generation) return;
 
       final client = PbClient(port: parser.port!, token: parser.token!);
       await _waitForHealth(client);
+      if (generation != _generation) return;
 
-      await File('$pbDir/$_pidFileName').writeAsString('${proc.pid}');
-      _process = proc;
+      await File('$pbDir/$_pidFileName').writeAsString('${child.pid}');
+      if (generation != _generation) return;
+      _process = child;
       _client = client;
+      _startingProcess = null;
       _lifecycleListener ??=
           AppLifecycleListener(onDetach: () => unawaited(stop()));
-      debugPrint('[PB] sidecar up: pid=${proc.pid} port=${parser.port}');
+      debugPrint('[PB] sidecar up: pid=${child.pid} port=${parser.port}');
     } catch (e) {
+      final cancelled = generation != _generation;
+      if (identical(_startingProcess, proc)) _startingProcess = null;
       _client = null;
       if (proc != null) {
         proc.kill(ProcessSignal.sigterm);
         await proc.exitCode.catchError((_) => -1);
       }
+      if (cancelled) return;
       rethrow;
     } finally {
-      _starting = false;
+      if (identical(_startingProcess, proc)) _startingProcess = null;
+      if (generation == _generation) _starting = false;
     }
   }
 
-  /// Graceful stop: SIGTERM, wait for exit, drop the client.
+  /// Graceful stop: SIGTERM, wait for exit, drop the client. Also invalidates
+  /// an in-flight start so it cannot publish a sidecar after the vault locks.
   Future<void> stop() async {
+    _generation++;
+    _starting = false;
+    final starting = _startingProcess;
+    _startingProcess = null;
     final p = _process;
     _process = null;
     _client?.close();
     _client = null;
-    if (p != null) {
-      p.kill(ProcessSignal.sigterm);
-      await p.exitCode.catchError((_) => -1);
+    final processes = [if (p != null) p, if (starting != null) starting];
+    for (final proc in processes) {
+      proc.kill(ProcessSignal.sigterm);
     }
+    await Future.wait(
+      processes.map((proc) => proc.exitCode.catchError((_) => -1)),
+    );
   }
 
   /// Kill a sidecar left behind by a previous run whose process died without
@@ -180,15 +208,24 @@ class PocketBaseRuntime {
     throw TimeoutException('sidecar healthy-wait failed within 5s');
   }
 
-  Future<void> _cleanup(String pbDir, List<StreamSubscription> subs) async {
-    _process = null;
-    _client?.close();
-    _client = null;
+  Future<void> _cleanup(
+    String pbDir,
+    List<StreamSubscription> subs,
+    Process proc,
+  ) async {
+    final wasCurrent = identical(_process, proc);
+    if (wasCurrent) {
+      _process = null;
+      _client?.close();
+      _client = null;
+    }
     for (final s in subs) {
       await s.cancel();
     }
-    try {
-      await File('$pbDir/$_pidFileName').delete();
-    } catch (_) {}
+    if (wasCurrent) {
+      try {
+        await File('$pbDir/$_pidFileName').delete();
+      } catch (_) {}
+    }
   }
 }
