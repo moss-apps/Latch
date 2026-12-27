@@ -58,7 +58,8 @@ class _FakeCoordinator extends UnlockCoordinator {
   Future<UnlockResult> unlockWithPassword(String password) async {
     passwordCalls++;
     return onPassword?.call(password) ??
-        const UnlockResult(status: UnlockStatus.success, method: UnlockMethod.password);
+        const UnlockResult(
+            status: UnlockStatus.success, method: UnlockMethod.password);
   }
 
   @override
@@ -166,7 +167,8 @@ void main() {
     expect(completed, 0);
   });
 
-  testWidgets('unlock screen loads config once and submits PIN once', (tester) async {
+  testWidgets('unlock screen loads config once and submits PIN once',
+      (tester) async {
     final coordinator = _FakeCoordinator(_config());
     final completer = Completer<UnlockResult>();
     coordinator.onPin = (_) => completer.future;
@@ -196,7 +198,8 @@ void main() {
     expect(find.text('Incorrect PIN.'), findsOneWidget);
   });
 
-  testWidgets('password field keeps text on visibility toggle and blocks duplicates',
+  testWidgets(
+      'password field keeps text on visibility toggle and blocks duplicates',
       (tester) async {
     final coordinator = _FakeCoordinator(_config(authMethod: 'password'));
     final completer = Completer<UnlockResult>();
@@ -236,10 +239,12 @@ void main() {
       method: UnlockMethod.password,
     ));
     await tester.pump();
-    expect(find.text('Unable to unlock vault. Please try again.'), findsOneWidget);
+    expect(
+        find.text('Unable to unlock vault. Please try again.'), findsOneWidget);
   });
 
-  testWidgets('lockout countdown does not poll storage and resume refreshes once',
+  testWidgets(
+      'lockout countdown does not poll storage and resume refreshes once',
       (tester) async {
     final lockedState = UnlockSecurityState(
       protectionEnabled: true,

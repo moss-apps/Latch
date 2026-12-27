@@ -43,7 +43,8 @@ void main() {
     final result = await decoy.checkIfDecoyCredential('123456');
 
     expect(result.isDecoy, false);
-    expect(storage.reads, containsAll(['decoy_mode_enabled', 'decoy_pin_hash']));
+    expect(
+        storage.reads, containsAll(['decoy_mode_enabled', 'decoy_pin_hash']));
     expect(storage.reads, contains('decoy_password_hash'));
     expect(storage.reads, isNot(contains('decoy_pin_salt')));
     expect(storage.reads, isNot(contains('decoy_pin_iterations')));

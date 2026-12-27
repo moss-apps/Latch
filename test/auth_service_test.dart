@@ -107,8 +107,7 @@ void main() {
       await auth.verifyPINForUnlock('000000', snapshot),
       CredentialVerificationOutcome.invalid,
     );
-    final failure =
-        await auth.registerFailedUnlockAttempt(snapshot: snapshot);
+    final failure = await auth.registerFailedUnlockAttempt(snapshot: snapshot);
 
     expect(failure.state.failedAttempts, 2);
     final securityKeys = {
@@ -116,8 +115,7 @@ void main() {
       'total_failed_unlock_attempts',
       'unlock_lockout_until',
     };
-    final securityReads =
-        storage.reads.where(securityKeys.contains).toList();
+    final securityReads = storage.reads.where(securityKeys.contains).toList();
     expect(securityReads.length, 3);
     expect(securityReads.toSet(), securityKeys);
   });

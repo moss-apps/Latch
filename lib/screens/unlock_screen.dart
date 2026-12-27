@@ -836,9 +836,8 @@ class _PasswordInputFieldState extends State<_PasswordInputField> {
       autofocus: true,
       enabled: widget.enabled,
       obscureText: _obscure,
-      autofillHints: widget.autofillEnabled
-          ? const [AutofillHints.password]
-          : null,
+      autofillHints:
+          widget.autofillEnabled ? const [AutofillHints.password] : null,
       style: TextStyle(
         fontFamily: 'GoogleSansFlex',
         fontSize: 16,
@@ -857,7 +856,9 @@ class _PasswordInputFieldState extends State<_PasswordInputField> {
         ),
         suffixIcon: IconButton(
           icon: Icon(
-            _obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+            _obscure
+                ? Icons.visibility_outlined
+                : Icons.visibility_off_outlined,
             color: context.textTertiary,
           ),
           onPressed: widget.enabled
@@ -866,7 +867,8 @@ class _PasswordInputFieldState extends State<_PasswordInputField> {
         ),
         filled: true,
         fillColor: context.backgroundSecondary,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
           borderSide: BorderSide(color: context.borderColor),

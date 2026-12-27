@@ -911,8 +911,7 @@ class AuthService {
             await computePbkdf2Hash(credential, salt, iterations: iterations);
         await _storage.write(key: saltKey, value: base64Encode(salt));
         await _storage.write(key: hashKey, value: newHash);
-        await _storage.write(
-            key: iterationsKey, value: iterations.toString());
+        await _storage.write(key: iterationsKey, value: iterations.toString());
         return _CredentialCheck.matched;
       }
 
@@ -1029,7 +1028,6 @@ class AuthService {
 
   /// Get biometric type display name
   String getBiometricDisplayName(List<BiometricType> biometrics) {
-
     if (biometrics.contains(BiometricType.fingerprint)) {
       return 'Fingerprint';
     } else if (biometrics.contains(BiometricType.face)) {
@@ -1065,5 +1063,3 @@ enum PasswordStrength {
     }
   }
 }
-
-

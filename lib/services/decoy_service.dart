@@ -354,7 +354,8 @@ class DecoyService {
           iterations: storedIterations);
       if (!constantTimeEquals(computedHash, storedHash)) return false;
 
-      final currentIterations = kdfIterations ?? await _getCurrentKdfIterations();
+      final currentIterations =
+          kdfIterations ?? await _getCurrentKdfIterations();
       if (currentIterations != storedIterations) {
         final newHash = await computePbkdf2Hash(credential, salt,
             iterations: currentIterations);
