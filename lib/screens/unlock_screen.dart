@@ -2,29 +2,30 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../themes/app_colors.dart';
-import '../services/auth_service.dart';
-import '../services/decoy_service.dart';
-import '../services/encryption_service.dart';
-import '../services/session_service.dart';
+import '../models/unlock_configuration.dart';
+import '../models/unlock_result.dart';
+import '../models/unlock_security.dart';
+import '../services/unlock_coordinator.dart';
 import '../widgets/adaptive_logo.dart';
 import '../widgets/pin_input_widget.dart';
 
 // Unlock screen for returning users.
 class UnlockScreen extends ConsumerStatefulWidget {
-  const UnlockScreen({super.key});
+  const UnlockScreen({super.key, this.coordinator});
+
+  final UnlockCoordinator? coordinator;
 
   @override
   ConsumerState<UnlockScreen> createState() => _UnlockScreenState();
 }
 
-class _UnlockScreenState extends ConsumerState<UnlockScreen> {
-  final AuthService _authService = AuthService();
-  final DecoyService _decoyService = DecoyService.instance;
+class _UnlockScreenState extends ConsumerState<UnlockScreen>
+    with WidgetsBindingObserver {
+  late final UnlockCoordinator _coordinator;
   String? _authMethod;
   String? _errorMessage;
   bool _isLoading = true;
   bool _isAuthenticating = false;
-  bool _obscurePassword = true;
   bool _autofillEnabled = false;
   String? _backupAuthMethod;
   bool _showingBackupAuth = false;
@@ -35,25 +36,45 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen> {
 
   static const _fast = Duration(milliseconds: 200);
   bool _cleanupFailed = false;
+  bool _loadFailed = false;
+  bool _autoBiometricAttempted = false;
+  bool _stateRefreshInFlight = false;
+  int _initRequestId = 0;
 
   @override
   void initState() {
     super.initState();
-    _initializeUnlockState();
+    _coordinator = widget.coordinator ?? UnlockCoordinator();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_initializeUnlockState());
   }
 
   @override
   void dispose() {
+    _initRequestId++;
+    WidgetsBinding.instance.removeObserver(this);
     _lockoutTimer?.cancel();
     _passwordController.dispose();
     super.dispose();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        !_isLoading &&
+        !_cleanupFailed &&
+        !_loadFailed &&
+        !_isAuthenticating) {
+      unawaited(_refreshSecurityState());
+    }
+  }
+
   Future<void> _initializeUnlockState() async {
+    final requestId = ++_initRequestId;
     try {
-      await SessionService.instance.readyToAuthenticate;
+      await _coordinator.readyToAuthenticate;
     } catch (_) {
-      if (mounted) {
+      if (mounted && requestId == _initRequestId) {
         setState(() {
           _cleanupFailed = true;
           _isLoading = false;
@@ -63,96 +84,162 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen> {
       }
       return;
     }
-    if (!mounted) return;
-    final method = await _authService.getAuthMethod();
-    final unlockState = await _authService.getUnlockSecurityState();
-    final backupMethod = await _authService.getBackupAuthMethod();
-    final autofillEnabled = await _authService.isUnlockAutofillEnabled();
+    if (!mounted || requestId != _initRequestId) return;
 
-    if (!mounted) return;
+    final UnlockConfiguration config;
+    try {
+      config = await _coordinator.loadConfiguration();
+    } catch (_) {
+      if (mounted && requestId == _initRequestId) {
+        setState(() {
+          _loadFailed = true;
+          _isLoading = false;
+          _errorMessage = 'Unable to load unlock settings.';
+        });
+      }
+      return;
+    }
+
+    if (!mounted || requestId != _initRequestId) return;
 
     setState(() {
-      _authMethod = method;
-      _unlockSecurityState = unlockState;
-      _backupAuthMethod = backupMethod;
-      _autofillEnabled = autofillEnabled;
+      _authMethod = config.authMethod;
+      _unlockSecurityState = config.securityState;
+      _backupAuthMethod = config.backupAuthMethod;
+      _autofillEnabled = config.autofillEnabled;
       _isLoading = false;
+      _cleanupFailed = false;
+      _loadFailed = false;
     });
 
     _syncLockoutTimer();
 
-    // Auto-trigger biometric if that's the method
-    if (method == 'biometric' &&
-        !unlockState.isLockedOut &&
-        !SessionService.instance.hasAuthenticated) {
-      _handleBiometricAuth(showError: false);
+    // Auto-trigger biometric once if that's the method.
+    if (config.authMethod == 'biometric' &&
+        !config.securityState.isLockedOut &&
+        !_coordinator.hasAuthenticated &&
+        !_autoBiometricAttempted) {
+      _autoBiometricAttempted = true;
+      unawaited(_handleBiometricAuth(showError: false));
+    }
+  }
+
+  Future<void> _refreshSecurityState() async {
+    if (_stateRefreshInFlight) return;
+    _stateRefreshInFlight = true;
+    final requestId = _initRequestId;
+    try {
+      final state = await _coordinator.refreshSecurityState();
+      if (!mounted ||
+          requestId != _initRequestId ||
+          _isLoading ||
+          _cleanupFailed ||
+          _loadFailed) {
+        return;
+      }
+      setState(() {
+        _unlockSecurityState = state;
+      });
+      _syncLockoutTimer();
+    } catch (_) {
+      // Keep the last known state; submission re-validates authoritatively.
+    } finally {
+      _stateRefreshInFlight = false;
     }
   }
 
   void _syncLockoutTimer() {
     _lockoutTimer?.cancel();
+    _lockoutTimer = null;
     if (!_unlockSecurityState.isLockedOut) return;
 
-    _lockoutTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
-      final unlockState = await _authService.getUnlockSecurityState();
-      if (!mounted) return;
-
-      setState(() {
-        _unlockSecurityState = unlockState;
-      });
-
-      if (!unlockState.isLockedOut) {
+    _lockoutTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) {
         _lockoutTimer?.cancel();
+        return;
+      }
+      if (_unlockSecurityState.isLockedOut) {
+        setState(() {});
+      } else {
+        _lockoutTimer?.cancel();
+        _lockoutTimer = null;
+        unawaited(_refreshSecurityState());
       }
     });
   }
 
-  Future<void> _openVault({required bool isDecoy}) async {
-    if (isDecoy) {
-      await _decoyService.activateDecoyMode();
-    } else {
-      await _decoyService.deactivateDecoyMode();
-    }
-    await _authService.resetUnlockAttempts();
-
-    if (!mounted) return;
-
-    SessionService.instance.unlock();
-  }
-
-  Future<void> _handleFailedUnlock(String defaultMessage) async {
-    final result = await _authService.registerFailedUnlockAttempt();
+  void _applyFailure(UnlockResult result, String defaultMessage) {
+    final state = result.securityState;
     final wipeMessage =
         result.vaultWiped ? ' Vault contents were permanently erased.' : '';
-    final message = result.state.isLockedOut
+    final lockedOut = state?.isLockedOut ?? false;
+    final message = lockedOut
         ? 'Too many failed attempts. Unlock is temporarily unavailable.$wipeMessage'
         : '$defaultMessage$wipeMessage';
 
-    if (!mounted) return;
-
     setState(() {
-      _unlockSecurityState = result.state;
+      if (state != null) _unlockSecurityState = state;
       _errorMessage = message;
       _isLoading = false;
     });
-
     _syncLockoutTimer();
   }
 
-  Future<bool> _tryOpenDecoyVault(String credential) async {
-    final result = await _decoyService.checkIfDecoyCredential(credential);
-    if (!result.isDecoy) return false;
+  void _applyResult(
+    UnlockResult result, {
+    required UnlockMethod method,
+    required VoidCallback clearCredential,
+    bool showBiometricError = true,
+  }) {
+    final defaultMessage = switch (method) {
+      UnlockMethod.pin => 'Incorrect PIN.',
+      UnlockMethod.password => 'Incorrect password.',
+      UnlockMethod.biometric => 'Biometric authentication failed.',
+    };
 
-    try {
-      await EncryptionService.instance
-          .unlockMasterKey(credential, isDecoy: true);
-    } catch (e) {
-      debugPrint('Decoy key unlock failed: $e');
-      return false;
+    switch (result.status) {
+      case UnlockStatus.success:
+      case UnlockStatus.busy:
+        return;
+      case UnlockStatus.invalidCredential:
+      case UnlockStatus.lockedOut:
+      case UnlockStatus.vaultWiped:
+      case UnlockStatus.biometricFailed:
+        _applyFailure(result, defaultMessage);
+        if (method != UnlockMethod.biometric) {
+          clearCredential();
+        }
+        return;
+      case UnlockStatus.biometricCanceled:
+        if (showBiometricError) {
+          setState(() {
+            _errorMessage = 'Biometric authentication was cancelled.';
+          });
+        }
+        return;
+      case UnlockStatus.biometricUnavailable:
+        if (showBiometricError) {
+          setState(() {
+            _errorMessage =
+                'Biometric authentication is currently unavailable.';
+          });
+        }
+        return;
+      case UnlockStatus.biometricKeyError:
+        setState(() {
+          _errorMessage =
+              'Unable to unlock vault. Please use your backup credential.';
+        });
+        return;
+      case UnlockStatus.internalError:
+        setState(() {
+          _errorMessage = 'Unable to unlock vault. Please try again.';
+        });
+        if (method != UnlockMethod.biometric) {
+          clearCredential();
+        }
+        return;
     }
-
-    await _openVault(isDecoy: true);
-    return true;
   }
 
   String _formatDuration(Duration duration) {
@@ -179,30 +266,27 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen> {
       _errorMessage = null;
     });
 
-    if (await _tryOpenDecoyVault(pin)) {
-      return;
-    }
-
-    final isValid = await _authService.verifyPIN(pin);
-
-    if (isValid && mounted) {
-      try {
-        await EncryptionService.instance.unlockMasterKey(pin);
-        await _openVault(isDecoy: false);
-      } catch (e) {
-        debugPrint('Master key unlock failed: $e');
-        await _handleFailedUnlock('Incorrect PIN.');
+    try {
+      final result = await _coordinator.unlockWithPin(pin);
+      if (!mounted) return;
+      _applyResult(
+        result,
+        method: UnlockMethod.pin,
+        clearCredential: _pinController.clear,
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _errorMessage = 'Unable to unlock vault. Please try again.';
+        });
         _pinController.clear();
       }
-    } else if (mounted) {
-      await _handleFailedUnlock('Incorrect PIN.');
-      _pinController.clear();
-    }
-
-    if (mounted) {
-      setState(() {
-        _isAuthenticating = false;
-      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isAuthenticating = false;
+        });
+      }
     }
   }
 
@@ -228,38 +312,29 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen> {
       _errorMessage = null;
     });
 
-    if (await _tryOpenDecoyVault(password)) {
+    try {
+      final result = await _coordinator.unlockWithPassword(password);
+      if (!mounted) return;
+      _applyResult(
+        result,
+        method: UnlockMethod.password,
+        clearCredential: _passwordController.clear,
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _errorMessage = 'Unable to unlock vault. Please try again.';
+        });
+        _passwordController.clear();
+      }
+    } finally {
       if (mounted) {
         setState(() => _isAuthenticating = false);
       }
-      return;
-    }
-
-    final isValid = await _authService.verifyPassword(password);
-
-    if (isValid && mounted) {
-      try {
-        await EncryptionService.instance.unlockMasterKey(password);
-        await _openVault(isDecoy: false);
-      } catch (e) {
-        debugPrint('Master key unlock failed: $e');
-        await _handleFailedUnlock('Incorrect password.');
-        _passwordController.clear();
-      }
-    } else if (mounted) {
-      await _handleFailedUnlock('Incorrect password.');
-      _passwordController.clear();
-    }
-
-    if (mounted) {
-      setState(() => _isAuthenticating = false);
     }
   }
 
-  Future<void> _handleBiometricAuth({
-    bool countFailure = true,
-    bool showError = true,
-  }) async {
+  Future<void> _handleBiometricAuth({bool showError = true}) async {
     if (_unlockSecurityState.isLockedOut || _isAuthenticating) return;
 
     setState(() {
@@ -269,37 +344,28 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen> {
       }
     });
 
-    final result = await _authService.performBiometricAuthentication();
-
-    if (result.isSuccess && mounted) {
-      try {
-        await EncryptionService.instance.unlockMasterKeyWithBiometric();
-        await _openVault(isDecoy: false);
-      } catch (e) {
-        debugPrint('Biometric key unlock failed: $e');
+    try {
+      final result = await _coordinator.unlockWithBiometric();
+      if (!mounted) return;
+      _applyResult(
+        result,
+        method: UnlockMethod.biometric,
+        clearCredential: () {},
+        showBiometricError: showError,
+      );
+    } catch (_) {
+      if (mounted && showError) {
         setState(() {
           _errorMessage =
               'Unable to unlock vault. Please use your backup credential.';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
           _isAuthenticating = false;
         });
       }
-    } else if (mounted) {
-      if (countFailure && result.shouldCountAsFailedUnlock) {
-        await _handleFailedUnlock('Biometric authentication failed.');
-      } else if (showError) {
-        setState(() {
-          _errorMessage =
-              result.status == BiometricAuthenticationStatus.canceled
-                  ? 'Biometric authentication was cancelled.'
-                  : 'Biometric authentication is currently unavailable.';
-        });
-      }
-    }
-
-    if (mounted) {
-      setState(() {
-        _isAuthenticating = false;
-      });
     }
   }
 
@@ -308,7 +374,8 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (_isLoading || _authMethod == null) {
+    if (_isLoading ||
+        (_authMethod == null && !_cleanupFailed && !_loadFailed)) {
       return Scaffold(
         backgroundColor: context.backgroundColor,
         body: Center(
@@ -432,13 +499,25 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen> {
             _cleanupFailed = false;
             _errorMessage = null;
           });
-          final cleanup = SessionService.instance.retryCleanup();
           try {
-            await cleanup;
+            await _coordinator.retryCleanup();
           } catch (_) {}
           if (mounted) await _initializeUnlockState();
         },
         child: const Text('Retry cleanup'),
+      );
+    }
+    if (_loadFailed) {
+      return FilledButton(
+        onPressed: () {
+          setState(() {
+            _isLoading = true;
+            _loadFailed = false;
+            _errorMessage = null;
+          });
+          unawaited(_initializeUnlockState());
+        },
+        child: const Text('Retry'),
       );
     }
     if (_authMethod == 'biometric' && _showingBackupAuth) {
@@ -475,65 +554,16 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextField(
+        _PasswordInputField(
           controller: _passwordController,
-          autofocus: true,
           enabled: _inputEnabled,
-          obscureText: _obscurePassword,
-          autofillHints:
-              _autofillEnabled ? const [AutofillHints.password] : null,
-          style: TextStyle(
-            fontFamily: 'GoogleSansFlex',
-            fontSize: 16,
-            color: context.textPrimary,
-          ),
-          decoration: InputDecoration(
-            labelText: 'Password',
-            hintText: 'Enter your password',
-            labelStyle: TextStyle(
-              fontFamily: 'GoogleSansFlex',
-              color: context.textSecondary,
-            ),
-            hintStyle: TextStyle(
-              fontFamily: 'GoogleSansFlex',
-              color: context.textTertiary,
-            ),
-            suffixIcon: IconButton(
-              icon: Icon(
-                _obscurePassword
-                    ? Icons.visibility_outlined
-                    : Icons.visibility_off_outlined,
-                color: context.textTertiary,
-              ),
-              onPressed: () {
-                setState(() {
-                  _obscurePassword = !_obscurePassword;
-                });
-              },
-            ),
-            filled: true,
-            fillColor: context.backgroundSecondary,
-            contentPadding:
-                const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(14),
-              borderSide: BorderSide(color: context.borderColor),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(14),
-              borderSide: BorderSide(color: context.borderColor),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(14),
-              borderSide: BorderSide(color: context.accentColor, width: 1.6),
-            ),
-          ),
+          autofillEnabled: _autofillEnabled,
           onChanged: (_) {
             if (_errorMessage != null) {
               setState(() => _errorMessage = null);
             }
           },
-          onSubmitted: (_) => _handlePasswordAuth(),
+          onSubmitted: _handlePasswordAuth,
         ),
         const SizedBox(height: 16),
         _buildUnlockButton(),
@@ -550,12 +580,14 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen> {
           const SizedBox(height: 20),
           Center(
             child: TextButton(
-              onPressed: () {
-                setState(() {
-                  _showingBackupAuth = true;
-                  _errorMessage = null;
-                });
-              },
+              onPressed: _inputEnabled
+                  ? () {
+                      setState(() {
+                        _showingBackupAuth = true;
+                        _errorMessage = null;
+                      });
+                    }
+                  : null,
               child: Text(
                 _backupAuthMethod == 'pin'
                     ? 'Use Backup PIN'
@@ -620,14 +652,16 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen> {
         const SizedBox(height: 8),
         Center(
           child: TextButton(
-            onPressed: () {
-              setState(() {
-                _showingBackupAuth = false;
-                _errorMessage = null;
-                _passwordController.clear();
-                _pinController.clear();
-              });
-            },
+            onPressed: _inputEnabled
+                ? () {
+                    setState(() {
+                      _showingBackupAuth = false;
+                      _errorMessage = null;
+                      _passwordController.clear();
+                      _pinController.clear();
+                    });
+                  }
+                : null,
             child: Text(
               'Use biometric instead',
               style: TextStyle(
@@ -769,6 +803,85 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _PasswordInputField extends StatefulWidget {
+  const _PasswordInputField({
+    required this.controller,
+    required this.enabled,
+    required this.autofillEnabled,
+    required this.onChanged,
+    required this.onSubmitted,
+  });
+
+  final TextEditingController controller;
+  final bool enabled;
+  final bool autofillEnabled;
+  final ValueChanged<String> onChanged;
+  final VoidCallback onSubmitted;
+
+  @override
+  State<_PasswordInputField> createState() => _PasswordInputFieldState();
+}
+
+class _PasswordInputFieldState extends State<_PasswordInputField> {
+  bool _obscure = true;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextField(
+      controller: widget.controller,
+      autofocus: true,
+      enabled: widget.enabled,
+      obscureText: _obscure,
+      autofillHints: widget.autofillEnabled
+          ? const [AutofillHints.password]
+          : null,
+      style: TextStyle(
+        fontFamily: 'GoogleSansFlex',
+        fontSize: 16,
+        color: context.textPrimary,
+      ),
+      decoration: InputDecoration(
+        labelText: 'Password',
+        hintText: 'Enter your password',
+        labelStyle: TextStyle(
+          fontFamily: 'GoogleSansFlex',
+          color: context.textSecondary,
+        ),
+        hintStyle: TextStyle(
+          fontFamily: 'GoogleSansFlex',
+          color: context.textTertiary,
+        ),
+        suffixIcon: IconButton(
+          icon: Icon(
+            _obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+            color: context.textTertiary,
+          ),
+          onPressed: widget.enabled
+              ? () => setState(() => _obscure = !_obscure)
+              : null,
+        ),
+        filled: true,
+        fillColor: context.backgroundSecondary,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: context.borderColor),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: context.borderColor),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: context.accentColor, width: 1.6),
+        ),
+      ),
+      onChanged: widget.onChanged,
+      onSubmitted: (_) => widget.onSubmitted(),
     );
   }
 }
