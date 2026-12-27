@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'package:crypto/crypto.dart';
@@ -13,11 +14,44 @@ import 'auto_kill_service.dart';
 import 'decoy_service.dart';
 import 'encryption_service.dart';
 import 'vault_service.dart';
+import '../models/unlock_configuration.dart';
+import '../models/unlock_security.dart';
 import '../models/vault_settings.dart';
+
+export '../models/unlock_security.dart';
+
+enum CredentialVerificationOutcome { matched, invalid, error }
+
+/// Authoritative settings + security state + KDF parameters for one unlock
+/// attempt. Reusing this avoids re-reading secure storage between the primary
+/// and backup credential checks and when recording a failed attempt.
+class UnlockSecuritySnapshot {
+  final VaultSettings settings;
+  final UnlockSecurityState state;
+  final int kdfIterations;
+  final int mutationEpoch;
+
+  const UnlockSecuritySnapshot({
+    required this.settings,
+    required this.state,
+    required this.kdfIterations,
+    required this.mutationEpoch,
+  });
+}
 
 /// Authentication service that handles password and biometric authentication
 class AuthService {
-  static const _storage = FlutterSecureStorage(
+  AuthService({
+    FlutterSecureStorage storage = _defaultStorage,
+    VaultService? vaultService,
+    DecoyService? decoyService,
+    LocalAuthentication? localAuth,
+  })  : _storage = storage,
+        _vaultService = vaultService ?? VaultService.instance,
+        _decoyService = decoyService ?? DecoyService.instance,
+        _localAuth = localAuth ?? LocalAuthentication();
+
+  static const FlutterSecureStorage _defaultStorage = FlutterSecureStorage(
     aOptions: AndroidOptions(),
     iOptions:
         IOSOptions(accessibility: KeychainAccessibility.unlocked_this_device),
@@ -47,9 +81,25 @@ class AuthService {
       'total_failed_unlock_attempts';
   static const String _unlockLockoutUntilKey = 'unlock_lockout_until';
 
-  final LocalAuthentication _localAuth = LocalAuthentication();
-  final VaultService _vaultService = VaultService.instance;
-  final DecoyService _decoyService = DecoyService.instance;
+  final FlutterSecureStorage _storage;
+  final LocalAuthentication _localAuth;
+  final VaultService _vaultService;
+  final DecoyService _decoyService;
+
+  Future<void> _mutationTail = Future.value();
+  int _mutationEpoch = 0;
+
+  Future<T> _serializeMutation<T>(Future<T> Function() action) async {
+    final previous = _mutationTail;
+    final gate = Completer<void>();
+    _mutationTail = gate.future;
+    try {
+      await previous;
+      return await action();
+    } finally {
+      gate.complete();
+    }
+  }
 
   /// Check if this is the first time launching the app (no password set)
   Future<bool> isFirstTime() async {
@@ -97,47 +147,169 @@ class AuthService {
     }
   }
 
+  /// Load every independent setting the unlock screen needs concurrently.
+  Future<UnlockConfiguration> loadUnlockConfiguration() async {
+    final values = await Future.wait<Object?>([
+      getAuthMethod(),
+      getUnlockSecurityState(),
+      getBackupAuthMethod(),
+      isUnlockAutofillEnabled(),
+    ]);
+    return UnlockConfiguration(
+      authMethod: values[0] as String?,
+      securityState: values[1] as UnlockSecurityState,
+      backupAuthMethod: values[2] as String?,
+      autofillEnabled: values[3] as bool,
+    );
+  }
+
   /// Verify the provided PIN against stored hash
   Future<bool> verifyPIN(String pin) async {
-    if (await _verifyCredential(
-        pin, _pinHashKey, _pinSaltKey, _pinIterationsKey)) {
-      await EncryptionService.instance.setPendingCredential(pin);
-      return true;
+    try {
+      final snapshot = await getUnlockSecuritySnapshot();
+      if (snapshot.state.isLockedOut) return false;
+      return await verifyPINForUnlock(pin, snapshot) ==
+          CredentialVerificationOutcome.matched;
+    } catch (_) {
+      return false;
     }
-    return _verifyCredential(
-        pin, _backupPinHashKey, _backupPinSaltKey, _backupPinIterationsKey);
   }
 
   Future<bool> verifyPassword(String password) async {
-    if (await _verifyCredential(
-        password, _passwordHashKey, _passwordSaltKey, _passwordIterationsKey)) {
-      await EncryptionService.instance.setPendingCredential(password);
-      return true;
+    try {
+      final snapshot = await getUnlockSecuritySnapshot();
+      if (snapshot.state.isLockedOut) return false;
+      return await verifyPasswordForUnlock(password, snapshot) ==
+          CredentialVerificationOutcome.matched;
+    } catch (_) {
+      return false;
     }
-    return _verifyCredential(password, _backupPasswordHashKey,
-        _backupPasswordSaltKey, _backupPasswordIterationsKey);
+  }
+
+  /// Verify a PIN using a security snapshot already loaded for this attempt.
+  Future<CredentialVerificationOutcome> verifyPINForUnlock(
+      String pin, UnlockSecuritySnapshot snapshot) async {
+    return _verifyWithBackup(
+      credential: pin,
+      snapshot: snapshot,
+      primaryHashKey: _pinHashKey,
+      primarySaltKey: _pinSaltKey,
+      primaryIterationsKey: _pinIterationsKey,
+      backupHashKey: _backupPinHashKey,
+      backupSaltKey: _backupPinSaltKey,
+      backupIterationsKey: _backupPinIterationsKey,
+    );
+  }
+
+  /// Verify a password using a security snapshot already loaded for this attempt.
+  Future<CredentialVerificationOutcome> verifyPasswordForUnlock(
+      String password, UnlockSecuritySnapshot snapshot) async {
+    return _verifyWithBackup(
+      credential: password,
+      snapshot: snapshot,
+      primaryHashKey: _passwordHashKey,
+      primarySaltKey: _passwordSaltKey,
+      primaryIterationsKey: _passwordIterationsKey,
+      backupHashKey: _backupPasswordHashKey,
+      backupSaltKey: _backupPasswordSaltKey,
+      backupIterationsKey: _backupPasswordIterationsKey,
+    );
+  }
+
+  Future<CredentialVerificationOutcome> _verifyWithBackup({
+    required String credential,
+    required UnlockSecuritySnapshot snapshot,
+    required String primaryHashKey,
+    required String primarySaltKey,
+    required String primaryIterationsKey,
+    required String backupHashKey,
+    required String backupSaltKey,
+    required String backupIterationsKey,
+  }) async {
+    if (snapshot.state.isLockedOut) {
+      return CredentialVerificationOutcome.error;
+    }
+
+    final primary = await _verifyCredential(
+      credential,
+      primaryHashKey,
+      primarySaltKey,
+      primaryIterationsKey,
+      snapshot,
+    );
+    if (primary == _CredentialCheck.matched) {
+      await EncryptionService.instance.setPendingCredential(credential);
+      return CredentialVerificationOutcome.matched;
+    }
+
+    final backup = await _verifyCredential(
+      credential,
+      backupHashKey,
+      backupSaltKey,
+      backupIterationsKey,
+      snapshot,
+    );
+    if (backup == _CredentialCheck.matched) {
+      return CredentialVerificationOutcome.matched;
+    }
+    if (primary == _CredentialCheck.error ||
+        backup == _CredentialCheck.error ||
+        (primary == _CredentialCheck.missing &&
+            backup == _CredentialCheck.missing)) {
+      return CredentialVerificationOutcome.error;
+    }
+    return CredentialVerificationOutcome.invalid;
   }
 
   /// Verify backup password (used when current auth is biometric)
   Future<bool> verifyBackupPassword(String password) async {
-    return _verifyCredential(password, _backupPasswordHashKey,
-        _backupPasswordSaltKey, _backupPasswordIterationsKey);
+    try {
+      final snapshot = await getUnlockSecuritySnapshot();
+      if (snapshot.state.isLockedOut) return false;
+      return await _verifyCredential(
+            password,
+            _backupPasswordHashKey,
+            _backupPasswordSaltKey,
+            _backupPasswordIterationsKey,
+            snapshot,
+          ) ==
+          _CredentialCheck.matched;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Verify backup PIN (used when current auth is biometric)
   Future<bool> verifyBackupPin(String pin) async {
-    return _verifyCredential(
-        pin, _backupPinHashKey, _backupPinSaltKey, _backupPinIterationsKey);
+    try {
+      final snapshot = await getUnlockSecuritySnapshot();
+      if (snapshot.state.isLockedOut) return false;
+      return await _verifyCredential(
+            pin,
+            _backupPinHashKey,
+            _backupPinSaltKey,
+            _backupPinIterationsKey,
+            snapshot,
+          ) ==
+          _CredentialCheck.matched;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Check if biometric authentication is available on the device
   Future<String?> getBackupAuthMethod() async {
     try {
-      final backupPinHash = await _storage.read(key: _backupPinHashKey);
-      if (backupPinHash != null) return 'pin';
-      final backupPasswordHash =
-          await _storage.read(key: _backupPasswordHashKey);
-      if (backupPasswordHash != null) return 'password';
+      final hashes = await Future.wait<String?>([
+        _storage.read(key: _backupPinHashKey),
+        _storage.read(key: _backupPasswordHashKey),
+      ]);
+      final backupPinHash = hashes[0];
+      if (backupPinHash != null && backupPinHash.isNotEmpty) return 'pin';
+      final backupPasswordHash = hashes[1];
+      if (backupPasswordHash != null && backupPasswordHash.isNotEmpty) {
+        return 'password';
+      }
       return null;
     } catch (e) {
       return null;
@@ -548,76 +720,111 @@ class AuthService {
     await _storage.delete(key: _backupPinIterationsKey);
   }
 
+  /// Load settings + security state once for an unlock attempt.
+  Future<UnlockSecuritySnapshot> getUnlockSecuritySnapshot() {
+    return _serializeMutation(() async {
+      final settings = await _vaultService.getSettings();
+      final state = await _loadUnlockSecurityState(settings);
+      return UnlockSecuritySnapshot(
+        settings: settings,
+        state: state,
+        kdfIterations: settings.kdfIterations,
+        mutationEpoch: _mutationEpoch,
+      );
+    });
+  }
+
   /// Get the current unlock protection state.
   Future<UnlockSecurityState> getUnlockSecurityState() async {
-    final settings = await _vaultService.getSettings();
-    return _loadUnlockSecurityState(settings);
+    final snapshot = await getUnlockSecuritySnapshot();
+    return snapshot.state;
+  }
+
+  Future<void> _deleteUnlockAttemptKeys() async {
+    await Future.wait([
+      _storage.delete(key: _failedUnlockAttemptsKey),
+      _storage.delete(key: _totalFailedUnlockAttemptsKey),
+      _storage.delete(key: _unlockLockoutUntilKey),
+    ]);
   }
 
   /// Clear any failed unlock counters and cooldown state.
-  Future<void> resetUnlockAttempts() async {
-    await _storage.delete(key: _failedUnlockAttemptsKey);
-    await _storage.delete(key: _totalFailedUnlockAttemptsKey);
-    await _storage.delete(key: _unlockLockoutUntilKey);
+  Future<void> resetUnlockAttempts() {
+    return _serializeMutation(() async {
+      await _deleteUnlockAttemptKeys();
+      _mutationEpoch++;
+    });
   }
 
   /// Register a failed unlock attempt and return the updated state.
-  Future<UnlockFailureResult> registerFailedUnlockAttempt() async {
-    final settings = await _vaultService.getSettings();
-    var state = await _loadUnlockSecurityState(settings);
+  Future<UnlockFailureResult> registerFailedUnlockAttempt({
+    UnlockSecuritySnapshot? snapshot,
+  }) {
+    return _serializeMutation(() async {
+      final VaultSettings settings;
+      late UnlockSecurityState state;
+      if (snapshot != null && snapshot.mutationEpoch == _mutationEpoch) {
+        settings = snapshot.settings;
+        state = snapshot.state;
+      } else {
+        settings = await _vaultService.getSettings();
+        state = await _loadUnlockSecurityState(settings);
+      }
 
-    if (!settings.failedUnlockProtectionEnabled) {
-      return UnlockFailureResult(state: state);
-    }
+      if (!settings.failedUnlockProtectionEnabled) {
+        return UnlockFailureResult(state: state);
+      }
 
-    var failedAttempts = state.failedAttempts + 1;
-    var totalFailedAttempts = settings.wipeVaultOnMaxFailedAttempts
-        ? state.totalFailedAttempts + 1
-        : 0;
-    DateTime? lockoutUntil;
-    var enteredLockout = false;
-    var vaultWiped = false;
+      var failedAttempts = state.failedAttempts + 1;
+      var totalFailedAttempts = settings.wipeVaultOnMaxFailedAttempts
+          ? state.totalFailedAttempts + 1
+          : 0;
+      DateTime? lockoutUntil;
+      var enteredLockout = false;
+      var vaultWiped = false;
 
-    if (settings.wipeVaultOnMaxFailedAttempts &&
-        totalFailedAttempts >= settings.maxFailedAttemptsBeforeWipe) {
-      await _vaultService.clearVault();
-      await _decoyService.clearDecoyVault();
-      failedAttempts = 0;
-      totalFailedAttempts = 0;
-      vaultWiped = true;
-    }
+      if (settings.wipeVaultOnMaxFailedAttempts &&
+          totalFailedAttempts >= settings.maxFailedAttemptsBeforeWipe) {
+        await _vaultService.clearVault();
+        await _decoyService.clearDecoyVault();
+        failedAttempts = 0;
+        totalFailedAttempts = 0;
+        vaultWiped = true;
+      }
 
-    if (settings.maxFailedAttemptsBeforeLockout > 0 &&
-        failedAttempts >= settings.maxFailedAttemptsBeforeLockout) {
-      lockoutUntil = DateTime.now().add(
-        Duration(seconds: settings.lockoutDurationSeconds),
+      if (settings.maxFailedAttemptsBeforeLockout > 0 &&
+          failedAttempts >= settings.maxFailedAttemptsBeforeLockout) {
+        lockoutUntil = DateTime.now().add(
+          Duration(seconds: settings.lockoutDurationSeconds),
+        );
+        failedAttempts = 0;
+        enteredLockout = true;
+      }
+
+      await _persistUnlockSecurityState(
+        failedAttempts: failedAttempts,
+        totalFailedAttempts: totalFailedAttempts,
+        lockoutUntil: lockoutUntil,
       );
-      failedAttempts = 0;
-      enteredLockout = true;
-    }
+      _mutationEpoch++;
 
-    await _persistUnlockSecurityState(
-      failedAttempts: failedAttempts,
-      totalFailedAttempts: totalFailedAttempts,
-      lockoutUntil: lockoutUntil,
-    );
+      state = UnlockSecurityState(
+        protectionEnabled: settings.failedUnlockProtectionEnabled,
+        failedAttempts: failedAttempts,
+        totalFailedAttempts: totalFailedAttempts,
+        maxFailedAttemptsBeforeLockout: settings.maxFailedAttemptsBeforeLockout,
+        lockoutDurationSeconds: settings.lockoutDurationSeconds,
+        wipeVaultOnMaxFailedAttempts: settings.wipeVaultOnMaxFailedAttempts,
+        maxFailedAttemptsBeforeWipe: settings.maxFailedAttemptsBeforeWipe,
+        lockoutUntil: lockoutUntil,
+      );
 
-    state = UnlockSecurityState(
-      protectionEnabled: settings.failedUnlockProtectionEnabled,
-      failedAttempts: failedAttempts,
-      totalFailedAttempts: totalFailedAttempts,
-      maxFailedAttemptsBeforeLockout: settings.maxFailedAttemptsBeforeLockout,
-      lockoutDurationSeconds: settings.lockoutDurationSeconds,
-      wipeVaultOnMaxFailedAttempts: settings.wipeVaultOnMaxFailedAttempts,
-      maxFailedAttemptsBeforeWipe: settings.maxFailedAttemptsBeforeWipe,
-      lockoutUntil: lockoutUntil,
-    );
-
-    return UnlockFailureResult(
-      state: state,
-      enteredLockout: enteredLockout,
-      vaultWiped: vaultWiped,
-    );
+      return UnlockFailureResult(
+        state: state,
+        enteredLockout: enteredLockout,
+        vaultWiped: vaultWiped,
+      );
+    });
   }
 
   static const int _defaultKdfIterations = 600000;
@@ -670,16 +877,24 @@ class AuthService {
     return hash;
   }
 
-  Future<bool> _verifyCredential(String credential, String hashKey,
-      String saltKey, String iterationsKey) async {
+  Future<_CredentialCheck> _verifyCredential(
+    String credential,
+    String hashKey,
+    String saltKey,
+    String iterationsKey,
+    UnlockSecuritySnapshot snapshot,
+  ) async {
     try {
-      final state = await getUnlockSecurityState();
-      if (state.isLockedOut) return false;
-
       final storedHash = await _storage.read(key: hashKey);
-      final storedSalt = await _storage.read(key: saltKey);
+      if (storedHash == null || storedHash.isEmpty) {
+        return _CredentialCheck.missing;
+      }
 
-      if (storedHash == null) return false;
+      final credentialMeta = await Future.wait<String?>([
+        _storage.read(key: saltKey),
+        _storage.read(key: iterationsKey),
+      ]);
+      final storedSalt = credentialMeta[0];
 
       if (storedSalt == null) {
         final legacyHash = _hashCredentialLegacy(credential);
@@ -687,21 +902,20 @@ class AuthService {
         // reveal that this is a legacy (plain SHA-256) account.
         await computePbkdf2Hash(credential, _generateSalt(),
             iterations: _defaultKdfIterations);
-        if (constantTimeEquals(legacyHash, storedHash)) {
-          final salt = _generateSalt();
-          final iterations = await _getCurrentKdfIterations();
-          final newHash =
-              await computePbkdf2Hash(credential, salt, iterations: iterations);
-          await _storage.write(key: saltKey, value: base64Encode(salt));
-          await _storage.write(key: hashKey, value: newHash);
-          await _storage.write(
-              key: iterationsKey, value: iterations.toString());
-          return true;
+        if (!constantTimeEquals(legacyHash, storedHash)) {
+          return _CredentialCheck.invalid;
         }
-        return false;
+        final salt = _generateSalt();
+        final iterations = snapshot.kdfIterations;
+        final newHash =
+            await computePbkdf2Hash(credential, salt, iterations: iterations);
+        await _storage.write(key: saltKey, value: base64Encode(salt));
+        await _storage.write(key: hashKey, value: newHash);
+        await _storage.write(key: iterationsKey, value: iterations.toString());
+        return _CredentialCheck.matched;
       }
 
-      final storedIterationsStr = await _storage.read(key: iterationsKey);
+      final storedIterationsStr = credentialMeta[1];
       final storedIterations = storedIterationsStr != null
           ? int.tryParse(storedIterationsStr) ?? _defaultKdfIterations
           : _defaultKdfIterations;
@@ -709,9 +923,11 @@ class AuthService {
       final salt = base64Decode(storedSalt);
       final computedHash = await computePbkdf2Hash(credential, salt,
           iterations: storedIterations);
-      if (!constantTimeEquals(computedHash, storedHash)) return false;
+      if (!constantTimeEquals(computedHash, storedHash)) {
+        return _CredentialCheck.invalid;
+      }
 
-      final currentIterations = await _getCurrentKdfIterations();
+      final currentIterations = snapshot.kdfIterations;
       if (currentIterations != storedIterations) {
         final newHash = await computePbkdf2Hash(credential, salt,
             iterations: currentIterations);
@@ -720,24 +936,23 @@ class AuthService {
             key: iterationsKey, value: currentIterations.toString());
       }
 
-      return true;
+      return _CredentialCheck.matched;
     } catch (e) {
-      return false;
+      return _CredentialCheck.error;
     }
   }
 
   Future<UnlockSecurityState> _loadUnlockSecurityState(
     VaultSettings settings,
   ) async {
-    var failedAttempts = int.tryParse(
-            await _storage.read(key: _failedUnlockAttemptsKey) ?? '') ??
-        0;
-    var totalFailedAttempts = int.tryParse(
-          await _storage.read(key: _totalFailedUnlockAttemptsKey) ?? '',
-        ) ??
-        0;
-    final lockoutMillis =
-        int.tryParse(await _storage.read(key: _unlockLockoutUntilKey) ?? '');
+    final rawValues = await Future.wait<String?>([
+      _storage.read(key: _failedUnlockAttemptsKey),
+      _storage.read(key: _totalFailedUnlockAttemptsKey),
+      _storage.read(key: _unlockLockoutUntilKey),
+    ]);
+    var failedAttempts = int.tryParse(rawValues[0] ?? '') ?? 0;
+    var totalFailedAttempts = int.tryParse(rawValues[1] ?? '') ?? 0;
+    final lockoutMillis = int.tryParse(rawValues[2] ?? '');
     DateTime? lockoutUntil = lockoutMillis == null
         ? null
         : DateTime.fromMillisecondsSinceEpoch(lockoutMillis);
@@ -750,6 +965,7 @@ class AuthService {
         totalFailedAttempts: totalFailedAttempts,
         lockoutUntil: null,
       );
+      _mutationEpoch++;
     }
 
     if (!settings.failedUnlockProtectionEnabled &&
@@ -759,7 +975,8 @@ class AuthService {
       failedAttempts = 0;
       totalFailedAttempts = 0;
       lockoutUntil = null;
-      await resetUnlockAttempts();
+      await _deleteUnlockAttemptKeys();
+      _mutationEpoch++;
     }
 
     if (!settings.wipeVaultOnMaxFailedAttempts && totalFailedAttempts != 0) {
@@ -769,6 +986,7 @@ class AuthService {
         totalFailedAttempts: 0,
         lockoutUntil: lockoutUntil,
       );
+      _mutationEpoch++;
     }
 
     return UnlockSecurityState(
@@ -824,13 +1042,7 @@ class AuthService {
   }
 }
 
-enum BiometricAuthenticationStatus {
-  success,
-  failed,
-  canceled,
-  lockedOut,
-  unavailable,
-}
+enum _CredentialCheck { matched, invalid, missing, error }
 
 /// Strength classification for a candidate password.
 enum PasswordStrength {
@@ -850,75 +1062,4 @@ enum PasswordStrength {
         return 'Acceptable';
     }
   }
-}
-
-class BiometricAuthenticationResult {
-  final BiometricAuthenticationStatus status;
-
-  const BiometricAuthenticationResult({required this.status});
-
-  bool get isSuccess => status == BiometricAuthenticationStatus.success;
-
-  bool get shouldCountAsFailedUnlock =>
-      status == BiometricAuthenticationStatus.failed ||
-      status == BiometricAuthenticationStatus.lockedOut;
-}
-
-class UnlockSecurityState {
-  final bool protectionEnabled;
-  final int failedAttempts;
-  final int totalFailedAttempts;
-  final int maxFailedAttemptsBeforeLockout;
-  final int lockoutDurationSeconds;
-  final bool wipeVaultOnMaxFailedAttempts;
-  final int maxFailedAttemptsBeforeWipe;
-  final DateTime? lockoutUntil;
-
-  const UnlockSecurityState({
-    this.protectionEnabled = false,
-    this.failedAttempts = 0,
-    this.totalFailedAttempts = 0,
-    this.maxFailedAttemptsBeforeLockout = 5,
-    this.lockoutDurationSeconds = 30,
-    this.wipeVaultOnMaxFailedAttempts = false,
-    this.maxFailedAttemptsBeforeWipe = 12,
-    this.lockoutUntil,
-  });
-
-  bool get isLockedOut => lockoutUntil?.isAfter(DateTime.now()) ?? false;
-
-  Duration get remainingLockout {
-    if (!isLockedOut || lockoutUntil == null) return Duration.zero;
-    return lockoutUntil!.difference(DateTime.now());
-  }
-
-  int get attemptsRemainingBeforeLockout {
-    if (!protectionEnabled || maxFailedAttemptsBeforeLockout <= 0) {
-      return 0;
-    }
-
-    final remaining = maxFailedAttemptsBeforeLockout - failedAttempts;
-    return remaining < 0 ? 0 : remaining;
-  }
-
-  int? get attemptsRemainingBeforeWipe {
-    if (!protectionEnabled || !wipeVaultOnMaxFailedAttempts) {
-      return null;
-    }
-
-    final remaining = maxFailedAttemptsBeforeWipe - totalFailedAttempts;
-    return remaining < 0 ? 0 : remaining;
-  }
-}
-
-class UnlockFailureResult {
-  final UnlockSecurityState state;
-  final bool enteredLockout;
-  final bool vaultWiped;
-
-  const UnlockFailureResult({
-    required this.state,
-    this.enteredLockout = false,
-    this.vaultWiped = false,
-  });
 }

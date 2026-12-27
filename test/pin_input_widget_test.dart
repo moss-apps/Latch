@@ -1,0 +1,305 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:locker/models/unlock_configuration.dart';
+import 'package:locker/models/unlock_result.dart';
+import 'package:locker/models/unlock_security.dart';
+import 'package:locker/screens/unlock_screen.dart';
+import 'package:locker/services/unlock_coordinator.dart';
+import 'package:locker/themes/app_theme.dart';
+import 'package:locker/widgets/pin_input_widget.dart';
+
+class _FakeCoordinator extends UnlockCoordinator {
+  _FakeCoordinator(this.config);
+
+  UnlockConfiguration config;
+  Future<UnlockResult> Function(String)? onPin;
+  Future<UnlockResult> Function(String)? onPassword;
+  Future<UnlockResult> Function()? onBiometric;
+  Future<UnlockSecurityState> Function()? onRefresh;
+
+  int loadCalls = 0;
+  int refreshCalls = 0;
+  int pinCalls = 0;
+  int passwordCalls = 0;
+  int biometricCalls = 0;
+
+  @override
+  Future<void> get readyToAuthenticate => Future<void>.value();
+
+  @override
+  bool get hasAuthenticated => false;
+
+  @override
+  Future<void> retryCleanup() async {}
+
+  @override
+  Future<UnlockConfiguration> loadConfiguration() async {
+    loadCalls++;
+    return config;
+  }
+
+  @override
+  Future<UnlockSecurityState> refreshSecurityState() async {
+    refreshCalls++;
+    return onRefresh?.call() ?? config.securityState;
+  }
+
+  @override
+  Future<UnlockResult> unlockWithPin(String pin) async {
+    pinCalls++;
+    return onPin?.call(pin) ??
+        const UnlockResult(
+            status: UnlockStatus.success, method: UnlockMethod.pin);
+  }
+
+  @override
+  Future<UnlockResult> unlockWithPassword(String password) async {
+    passwordCalls++;
+    return onPassword?.call(password) ??
+        const UnlockResult(
+            status: UnlockStatus.success, method: UnlockMethod.password);
+  }
+
+  @override
+  Future<UnlockResult> unlockWithBiometric() async {
+    biometricCalls++;
+    return onBiometric?.call() ??
+        const UnlockResult(
+            status: UnlockStatus.success, method: UnlockMethod.biometric);
+  }
+}
+
+UnlockConfiguration _config({
+  String? authMethod = 'pin',
+  String? backupAuthMethod,
+  bool autofill = false,
+  UnlockSecurityState securityState = const UnlockSecurityState(),
+}) {
+  return UnlockConfiguration(
+    authMethod: authMethod,
+    securityState: securityState,
+    backupAuthMethod: backupAuthMethod,
+    autofillEnabled: autofill,
+  );
+}
+
+Future<void> _pumpUnlock(
+  WidgetTester tester,
+  _FakeCoordinator coordinator,
+) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: AppTheme.lightTheme,
+      home: UnlockScreen(key: UniqueKey(), coordinator: coordinator),
+    ),
+  );
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
+}
+
+void main() {
+  testWidgets('PIN widget emits changes, completes at six digits, and clears',
+      (tester) async {
+    var changes = 0;
+    String? completed;
+    final controller = PinInputController();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme,
+        home: Scaffold(
+          body: PinInputWidget(
+            controller: controller,
+            onPinChanged: () => changes++,
+            onPinComplete: (pin) => completed = pin,
+          ),
+        ),
+      ),
+    );
+
+    expect(find.byType(AnimatedScale), findsNWidgets(6));
+
+    for (final value in ['1', '12', '123', '1234', '12345']) {
+      await tester.enterText(find.byType(TextField), value);
+      await tester.pump();
+      expect(completed, isNull);
+    }
+    await tester.enterText(find.byType(TextField), '123456');
+    await tester.pump();
+
+    expect(changes, 6);
+    expect(completed, '123456');
+    expect(
+      tester
+          .widgetList<AnimatedScale>(find.byType(AnimatedScale))
+          .every((indicator) => indicator.scale == 1),
+      true,
+    );
+
+    controller.clear();
+    await tester.pump();
+    expect(
+      tester
+          .widgetList<AnimatedScale>(find.byType(AnimatedScale))
+          .every((indicator) => indicator.scale == 0),
+      true,
+    );
+  });
+
+  testWidgets('disabled PIN widget ignores input', (tester) async {
+    var completed = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme,
+        home: Scaffold(
+          body: PinInputWidget(
+            enabled: false,
+            onPinComplete: (_) => completed++,
+          ),
+        ),
+      ),
+    );
+
+    await tester.enterText(find.byType(TextField), '123456');
+    await tester.pump();
+    expect(completed, 0);
+  });
+
+  testWidgets('unlock screen loads config once and submits PIN once',
+      (tester) async {
+    final coordinator = _FakeCoordinator(_config());
+    final completer = Completer<UnlockResult>();
+    coordinator.onPin = (_) => completer.future;
+
+    await _pumpUnlock(tester, coordinator);
+    expect(coordinator.loadCalls, 1);
+    expect(find.text('Enter your PIN to unlock'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), '123456');
+    await tester.pump();
+    expect(coordinator.pinCalls, 1);
+
+    // A second six-digit callback while authenticating must not resubmit.
+    tester.widget<PinInputWidget>(find.byType(PinInputWidget)).onPinComplete(
+          '000000',
+        );
+    await tester.pump();
+    expect(coordinator.pinCalls, 1);
+
+    completer.complete(const UnlockResult(
+      status: UnlockStatus.invalidCredential,
+      method: UnlockMethod.pin,
+      securityState: UnlockSecurityState(failedAttempts: 1),
+    ));
+    await tester.pump();
+
+    expect(find.text('Incorrect PIN.'), findsOneWidget);
+  });
+
+  testWidgets(
+      'password field keeps text on visibility toggle and blocks duplicates',
+      (tester) async {
+    final coordinator = _FakeCoordinator(_config(authMethod: 'password'));
+    final completer = Completer<UnlockResult>();
+    coordinator.onPassword = (_) => completer.future;
+
+    await _pumpUnlock(tester, coordinator);
+    expect(find.text('Enter your password to unlock'), findsOneWidget);
+
+    final field = find.byType(TextField);
+    await tester.enterText(field, 'secret-password');
+    await tester.pump();
+    expect(tester.widget<TextField>(field).obscureText, true);
+
+    final toggle = find.byIcon(Icons.visibility_outlined);
+    await tester.tap(toggle);
+    await tester.pump();
+    expect(tester.widget<TextField>(field).obscureText, false);
+    expect(
+      tester.widget<TextField>(field).controller?.text,
+      'secret-password',
+    );
+    expect(coordinator.passwordCalls, 0);
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Unlock'));
+    await tester.pump();
+    expect(coordinator.passwordCalls, 1);
+
+    // Button is disabled and keyboard Done is guarded while authenticating.
+    final button = tester.widget<FilledButton>(find.byType(FilledButton));
+    expect(button.onPressed, isNull);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(coordinator.passwordCalls, 1);
+
+    completer.complete(const UnlockResult(
+      status: UnlockStatus.internalError,
+      method: UnlockMethod.password,
+    ));
+    await tester.pump();
+    expect(
+        find.text('Unable to unlock vault. Please try again.'), findsOneWidget);
+  });
+
+  testWidgets(
+      'lockout countdown does not poll storage and resume refreshes once',
+      (tester) async {
+    final lockedState = UnlockSecurityState(
+      protectionEnabled: true,
+      failedAttempts: 0,
+      maxFailedAttemptsBeforeLockout: 5,
+      lockoutDurationSeconds: 3600,
+      lockoutUntil: DateTime.now().add(const Duration(hours: 1)),
+    );
+    final coordinator = _FakeCoordinator(_config(securityState: lockedState));
+    coordinator.onRefresh = () async => const UnlockSecurityState(
+          protectionEnabled: true,
+          maxFailedAttemptsBeforeLockout: 5,
+          lockoutDurationSeconds: 30,
+        );
+
+    await _pumpUnlock(tester, coordinator);
+    expect(find.textContaining('Too many failed attempts'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 3));
+    expect(coordinator.refreshCalls, 0);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await tester.pump();
+    expect(coordinator.refreshCalls, 1);
+    expect(find.textContaining('Too many failed attempts'), findsNothing);
+  });
+
+  testWidgets('biometric auto-trigger runs once and cancel respects showError',
+      (tester) async {
+    final coordinator = _FakeCoordinator(
+      _config(authMethod: 'biometric', backupAuthMethod: 'pin'),
+    );
+    coordinator.onBiometric = () async => const UnlockResult(
+          status: UnlockStatus.biometricCanceled,
+          method: UnlockMethod.biometric,
+        );
+
+    await _pumpUnlock(tester, coordinator);
+    await tester.pump();
+    expect(coordinator.biometricCalls, 1);
+    expect(find.text('Biometric authentication was cancelled.'), findsNothing);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await tester.pump();
+    expect(coordinator.refreshCalls, 1);
+    expect(coordinator.biometricCalls, 1);
+
+    await tester.tap(find.byIcon(Icons.fingerprint));
+    await tester.pump();
+    expect(coordinator.biometricCalls, 2);
+    expect(
+      find.text('Biometric authentication was cancelled.'),
+      findsOneWidget,
+    );
+  });
+}
