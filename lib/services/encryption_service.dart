@@ -185,9 +185,14 @@ class EncryptionService {
     final version = await _storage.read(key: versionKey);
 
     if (version == '1') {
-      final wrappedKeyB64 = await _storage.read(key: wrappedKeyKey);
-      final saltB64 = await _storage.read(key: saltKey);
-      final ivB64 = await _storage.read(key: ivKey);
+      final values = await Future.wait<String?>([
+        _storage.read(key: wrappedKeyKey),
+        _storage.read(key: saltKey),
+        _storage.read(key: ivKey),
+      ]);
+      final wrappedKeyB64 = values[0];
+      final saltB64 = values[1];
+      final ivB64 = values[2];
 
       if (wrappedKeyB64 == null || saltB64 == null || ivB64 == null) {
         throw StateError('Wrapped key data incomplete');
@@ -234,9 +239,14 @@ class EncryptionService {
     final version = await _storage.read(key: _keyVersionKey);
 
     if (version == '1') {
-      final biometricKwkB64 = await _storage.read(key: _biometricKwkKey);
-      final wrappedKeyB64 = await _storage.read(key: _biometricWrappedKeyKey);
-      final ivB64 = await _storage.read(key: _biometricIvKey);
+      final values = await Future.wait<String?>([
+        _storage.read(key: _biometricKwkKey),
+        _storage.read(key: _biometricWrappedKeyKey),
+        _storage.read(key: _biometricIvKey),
+      ]);
+      final biometricKwkB64 = values[0];
+      final wrappedKeyB64 = values[1];
+      final ivB64 = values[2];
 
       if (biometricKwkB64 == null || wrappedKeyB64 == null || ivB64 == null) {
         throw StateError('Biometric key data incomplete');

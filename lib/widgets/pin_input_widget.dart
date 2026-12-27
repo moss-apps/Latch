@@ -44,7 +44,7 @@ class PinInputWidget extends StatefulWidget {
 }
 
 class _PinInputWidgetState extends State<PinInputWidget> {
-  String _pin = '';
+  String _lastPin = '';
   final int _pinLength = 6;
   final FocusNode _focusNode = FocusNode();
   final TextEditingController _textController = TextEditingController();
@@ -74,22 +74,18 @@ class _PinInputWidgetState extends State<PinInputWidget> {
   void _handlePinChanged(String value) {
     final nextPin =
         value.length > _pinLength ? value.substring(0, _pinLength) : value;
-    if (nextPin == _pin) return;
+    if (nextPin == _lastPin) return;
 
-    setState(() {
-      _pin = nextPin;
-    });
+    _lastPin = nextPin;
     widget.onPinChanged?.call();
 
-    if (_pin.length == _pinLength) {
-      widget.onPinComplete(_pin);
+    if (nextPin.length == _pinLength) {
+      widget.onPinComplete(nextPin);
     }
   }
 
   void _clearPin() {
-    setState(() {
-      _pin = '';
-    });
+    _lastPin = '';
     _textController.clear();
     FocusScope.of(context).requestFocus(_focusNode);
   }
@@ -140,44 +136,50 @@ class _PinInputWidgetState extends State<PinInputWidget> {
                 ),
               )
             else
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: List.generate(_pinLength, (index) {
-                  final isFilled = index < _pin.length;
-                  return AnimatedContainer(
-                    duration: const Duration(milliseconds: 150),
-                    curve: Curves.easeOut,
-                    width: 40,
-                    height: 48,
-                    decoration: BoxDecoration(
-                      color: isFilled
-                          ? context.accentColor.withValues(alpha: 0.12)
-                          : context.backgroundSecondary,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: isFilled
-                            ? context.accentColor
-                            : context.dividerColor,
-                        width: isFilled ? 1.4 : 1,
-                      ),
-                    ),
-                    child: Center(
-                      child: AnimatedScale(
-                        scale: isFilled ? 1 : 0,
-                        duration: const Duration(milliseconds: 120),
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _textController,
+                builder: (context, value, _) {
+                  final pinLength = value.text.length;
+                  return Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: List.generate(_pinLength, (index) {
+                      final isFilled = index < pinLength;
+                      return AnimatedContainer(
+                        duration: const Duration(milliseconds: 150),
                         curve: Curves.easeOut,
-                        child: Container(
-                          width: 12,
-                          height: 12,
-                          decoration: BoxDecoration(
-                            color: context.accentColor,
-                            shape: BoxShape.circle,
+                        width: 40,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          color: isFilled
+                              ? context.accentColor.withValues(alpha: 0.12)
+                              : context.backgroundSecondary,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: isFilled
+                                ? context.accentColor
+                                : context.dividerColor,
+                            width: isFilled ? 1.4 : 1,
                           ),
                         ),
-                      ),
-                    ),
+                        child: Center(
+                          child: AnimatedScale(
+                            scale: isFilled ? 1 : 0,
+                            duration: const Duration(milliseconds: 120),
+                            curve: Curves.easeOut,
+                            child: Container(
+                              width: 12,
+                              height: 12,
+                              decoration: BoxDecoration(
+                                color: context.accentColor,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    }),
                   );
-                }),
+                },
               ),
             SizedBox(
               width: 0,

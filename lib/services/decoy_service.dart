@@ -12,8 +12,13 @@ import 'vault_service.dart';
 /// Service for managing decoy mode functionality
 /// Decoy mode shows a fake set of files if someone forces access
 class DecoyService {
-  DecoyService._();
+  DecoyService._({VaultService? vaultService})
+      : _vaultService = vaultService ?? VaultService.instance;
   static final DecoyService instance = DecoyService._();
+
+  @visibleForTesting
+  DecoyService.test({VaultService? vaultService})
+      : _vaultService = vaultService ?? VaultService.instance;
 
   static const _storage = FlutterSecureStorage(
     aOptions: AndroidOptions(),
@@ -31,7 +36,7 @@ class DecoyService {
   static const String _lastAccessModeKey = 'last_access_mode';
   static const String _decoySettingsKey = 'decoy_settings';
 
-  final VaultService _vaultService = VaultService.instance;
+  final VaultService _vaultService;
 
   bool _isDecoyModeActive = false;
   DecoySettings? _cachedSettings;
@@ -163,9 +168,14 @@ class DecoyService {
   }
 
   /// Verify decoy PIN
-  Future<bool> verifyDecoyPin(String pin) async {
+  Future<bool> verifyDecoyPin(String pin, {int? kdfIterations}) async {
     final result = await _verifyCredential(
-        pin, _decoyPinKey, _decoyPinSaltKey, _decoyPinIterationsKey);
+      pin,
+      _decoyPinKey,
+      _decoyPinSaltKey,
+      _decoyPinIterationsKey,
+      kdfIterations: kdfIterations,
+    );
     if (result) {
       await EncryptionService.instance.setPendingCredential(pin, isDecoy: true);
     }
@@ -173,9 +183,15 @@ class DecoyService {
   }
 
   /// Verify decoy password
-  Future<bool> verifyDecoyPassword(String password) async {
-    final result = await _verifyCredential(password, _decoyPasswordKey,
-        _decoyPasswordSaltKey, _decoyPasswordIterationsKey);
+  Future<bool> verifyDecoyPassword(String password,
+      {int? kdfIterations}) async {
+    final result = await _verifyCredential(
+      password,
+      _decoyPasswordKey,
+      _decoyPasswordSaltKey,
+      _decoyPasswordIterationsKey,
+      kdfIterations: kdfIterations,
+    );
     if (result) {
       await EncryptionService.instance
           .setPendingCredential(password, isDecoy: true);
@@ -183,21 +199,25 @@ class DecoyService {
     return result;
   }
 
-  /// Check if input is decoy credential
-  Future<DecoyCheckResult> checkIfDecoyCredential(String credential) async {
+  /// Check if input is decoy credential. The enabled flag is read once and
+  /// unconfigured credential slots are skipped before touching their salts.
+  Future<DecoyCheckResult> checkIfDecoyCredential(
+    String credential, {
+    int? kdfIterations,
+  }) async {
     final isEnabled = await isDecoyModeEnabled();
     if (!isEnabled) {
       return DecoyCheckResult(isDecoy: false);
     }
 
     // Check if it matches decoy PIN
-    if (await verifyDecoyPin(credential)) {
+    if (await verifyDecoyPin(credential, kdfIterations: kdfIterations)) {
       return DecoyCheckResult(
           isDecoy: true, credentialType: CredentialType.pin);
     }
 
     // Check if it matches decoy password
-    if (await verifyDecoyPassword(credential)) {
+    if (await verifyDecoyPassword(credential, kdfIterations: kdfIterations)) {
       return DecoyCheckResult(
         isDecoy: true,
         credentialType: CredentialType.password,
@@ -287,13 +307,22 @@ class DecoyService {
     return hash;
   }
 
-  Future<bool> _verifyCredential(String credential, String hashKey,
-      String saltKey, String iterationsKey) async {
+  Future<bool> _verifyCredential(
+    String credential,
+    String hashKey,
+    String saltKey,
+    String iterationsKey, {
+    int? kdfIterations,
+  }) async {
     try {
       final storedHash = await _storage.read(key: hashKey);
-      final storedSalt = await _storage.read(key: saltKey);
+      if (storedHash == null || storedHash.isEmpty) return false;
 
-      if (storedHash == null) return false;
+      final credentialMeta = await Future.wait<String?>([
+        _storage.read(key: saltKey),
+        _storage.read(key: iterationsKey),
+      ]);
+      final storedSalt = credentialMeta[0];
 
       if (storedSalt == null) {
         final legacyHash = _hashCredentialLegacy(credential);
@@ -303,7 +332,7 @@ class DecoyService {
             iterations: _defaultKdfIterations);
         if (constantTimeEquals(legacyHash, storedHash)) {
           final salt = _generateSalt();
-          final iterations = await _getCurrentKdfIterations();
+          final iterations = kdfIterations ?? await _getCurrentKdfIterations();
           final newHash =
               await computePbkdf2Hash(credential, salt, iterations: iterations);
           await _storage.write(key: saltKey, value: base64Encode(salt));
@@ -315,7 +344,7 @@ class DecoyService {
         return false;
       }
 
-      final storedIterationsStr = await _storage.read(key: iterationsKey);
+      final storedIterationsStr = credentialMeta[1];
       final storedIterations = storedIterationsStr != null
           ? int.tryParse(storedIterationsStr) ?? _defaultKdfIterations
           : _defaultKdfIterations;
@@ -325,7 +354,7 @@ class DecoyService {
           iterations: storedIterations);
       if (!constantTimeEquals(computedHash, storedHash)) return false;
 
-      final currentIterations = await _getCurrentKdfIterations();
+      final currentIterations = kdfIterations ?? await _getCurrentKdfIterations();
       if (currentIterations != storedIterations) {
         final newHash = await computePbkdf2Hash(credential, salt,
             iterations: currentIterations);
