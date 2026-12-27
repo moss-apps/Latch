@@ -15,8 +15,8 @@ targets, not measurements.
 | 0 | Codebase review and plan | Done |
 | 0 | This document | Done |
 | 1 | Performance profiling and baseline measurements | Deferred |
-| 2 | Input responsiveness | Planned |
-| 3 | Authentication | Planned |
+| 2 | Input responsiveness | Done (2026-12-28) |
+| 3 | Authentication | Done (2026-12-28) |
 | 4 | Vault loading | Done (2026-12-26) |
 | 5 | Perceived speed | Planned |
 | 6 | Shared security interface components | Planned |
@@ -215,7 +215,7 @@ needed later, add dev-only timing marks and profile physical devices:
 
 ### Phase 2: Input responsiveness
 
-Status: **Planned**
+Status: **Done** (2026-12-28)
 
 - Stop rebuilding the whole screen for PIN indicator changes.
 - Load independent auth settings concurrently where safe.
@@ -224,9 +224,17 @@ Status: **Planned**
 - Keep expensive work off the UI isolate.
 - Block duplicate submissions.
 
+Implemented with a `ValueListenableBuilder` around only the PIN indicator row,
+a localized password field for visibility toggling, a single concurrent
+`AuthService.loadUnlockConfiguration()` load with stale-init protection, a
+once-only biometric auto-trigger, local lockout countdown timers that reload
+authoritative state only on expiry or app resume, and synchronous submission
+guards shared by PIN, password, keyboard Done, button, and biometric paths.
+Keyboard/focus profiling was not run; Phase 1 remains deferred.
+
 ### Phase 3: Authentication
 
-Status: **Planned**
+Status: **Done** (2026-12-28)
 
 - Remove redundant storage and verification work in the unlock path.
 - Review isolate startup overhead and the KDF implementation; consider an
@@ -234,6 +242,22 @@ Status: **Planned**
 - Consolidate auth coordination across `unlock_screen`, `auth_service`,
   `encryption_service`, and `decoy_service`.
 - Re-check lockout, failed-attempt, wipe, and decoy paths after changes.
+
+Implemented with a typed `UnlockCoordinator` / `UnlockResult` flow that
+acquires one submission guard, awaits session cleanup, loads one authoritative
+security/settings snapshot per attempt, checks decoy credentials once, verifies
+primary then backup with that snapshot, unlocks the matching key, applies the
+vault mode, resets attempts, and unlocks the session. Storage reads run
+concurrently where independent (unlock configuration, security counters,
+wrapped-key fields, credential salt/iterations), and credential hashes are read
+before salts/iterations so absent slots are skipped. Failed-attempt mutations
+are serialized. Only confirmed invalid credentials or counting biometric
+failures increment attempts; internal storage/key/cleanup errors stay locked
+without counting and show a generic error. Decoy success remains externally
+indistinguishable, while existing decoy key-failure fallback behavior is
+preserved. KDF implementations and parameters are unchanged: existing PBKDF2
+and Argon2id `compute()` isolates were retained because there is no Phase 1
+measurement evidence to justify replacing them.
 
 ### Phase 4: Vault loading
 
