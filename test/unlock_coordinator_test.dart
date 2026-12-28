@@ -81,6 +81,10 @@ void main() {
     expect(wrong.status, UnlockStatus.invalidCredential);
     expect(wrong.securityState?.failedAttempts, 1);
     expect(session.isUnlocked, false);
+    await expectLater(
+      EncryptionService.instance.getMasterKey(),
+      throwsStateError,
+    );
 
     final right = await coordinator.unlockWithPin('123456');
     expect(right.status, UnlockStatus.success);
@@ -209,6 +213,10 @@ void main() {
 
     expect(result.status, UnlockStatus.internalError);
     expect(session.isUnlocked, false);
+    await expectLater(
+      EncryptionService.instance.getMasterKey(),
+      throwsStateError,
+    );
     storage.failReadKeys.clear();
     final state = await auth.getUnlockSecurityState();
     expect(state.failedAttempts, 0);

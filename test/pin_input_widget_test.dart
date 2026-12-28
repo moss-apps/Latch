@@ -9,11 +9,13 @@ import 'package:locker/screens/unlock_screen.dart';
 import 'package:locker/services/unlock_coordinator.dart';
 import 'package:locker/themes/app_theme.dart';
 import 'package:locker/widgets/pin_input_widget.dart';
+import 'package:locker/widgets/unlock_loading_placeholder.dart';
 
 class _FakeCoordinator extends UnlockCoordinator {
   _FakeCoordinator(this.config);
 
   UnlockConfiguration config;
+  Future<UnlockConfiguration> Function()? onLoad;
   Future<UnlockResult> Function(String)? onPin;
   Future<UnlockResult> Function(String)? onPassword;
   Future<UnlockResult> Function()? onBiometric;
@@ -37,7 +39,7 @@ class _FakeCoordinator extends UnlockCoordinator {
   @override
   Future<UnlockConfiguration> loadConfiguration() async {
     loadCalls++;
-    return config;
+    return onLoad?.call() ?? config;
   }
 
   @override
@@ -167,6 +169,56 @@ void main() {
     expect(completed, 0);
   });
 
+  testWidgets('tapping blank card area focuses the PIN input', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme,
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 340,
+              child: PinInputWidget(onPinComplete: (_) {}),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final focusNode =
+        tester.widget<TextField>(find.byType(TextField)).focusNode!;
+    expect(focusNode.hasFocus, isFalse);
+
+    final cardTopLeft = tester.getTopLeft(find.byType(PinInputWidget));
+    await tester.tapAt(cardTopLeft + const Offset(4, 4));
+    await tester.pump();
+
+    expect(focusNode.hasFocus, isTrue);
+  });
+
+  testWidgets(
+      'unlock screen shows branded placeholder while configuration loads',
+      (tester) async {
+    final coordinator = _FakeCoordinator(_config());
+    final loadCompleter = Completer<UnlockConfiguration>();
+    coordinator.onLoad = () => loadCompleter.future;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme,
+        home: UnlockScreen(key: UniqueKey(), coordinator: coordinator),
+      ),
+    );
+    expect(find.byType(UnlockLoadingPlaceholder), findsOneWidget);
+    expect(find.text('Preparing unlock…'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+
+    loadCompleter.complete(_config());
+    await tester.pump();
+    await tester.pump();
+    expect(find.byType(UnlockLoadingPlaceholder), findsNothing);
+    expect(find.text('Enter your PIN to unlock'), findsOneWidget);
+  });
+
   testWidgets('unlock screen loads config once and submits PIN once',
       (tester) async {
     final coordinator = _FakeCoordinator(_config());
@@ -180,6 +232,7 @@ void main() {
     await tester.enterText(find.byType(TextField), '123456');
     await tester.pump();
     expect(coordinator.pinCalls, 1);
+    expect(find.text('Unlocking…'), findsOneWidget);
 
     // A second six-digit callback while authenticating must not resubmit.
     tester.widget<PinInputWidget>(find.byType(PinInputWidget)).onPinComplete(
@@ -196,6 +249,29 @@ void main() {
     await tester.pump();
 
     expect(find.text('Incorrect PIN.'), findsOneWidget);
+    expect(find.text('Unlocking…'), findsNothing);
+  });
+
+  testWidgets('successful PIN unlock keeps Unlocking feedback while leaving',
+      (tester) async {
+    final coordinator = _FakeCoordinator(_config());
+    final completer = Completer<UnlockResult>();
+    coordinator.onPin = (_) => completer.future;
+
+    await _pumpUnlock(tester, coordinator);
+    await tester.enterText(find.byType(TextField), '123456');
+    await tester.pump();
+    expect(find.text('Unlocking…'), findsOneWidget);
+
+    completer.complete(const UnlockResult(
+      status: UnlockStatus.success,
+      method: UnlockMethod.pin,
+    ));
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.text('Unlocking…'), findsOneWidget);
+    expect(find.text('Incorrect PIN.'), findsNothing);
   });
 
   testWidgets(
@@ -226,6 +302,7 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Unlock'));
     await tester.pump();
     expect(coordinator.passwordCalls, 1);
+    expect(find.text('Unlocking…'), findsOneWidget);
 
     // Button is disabled and keyboard Done is guarded while authenticating.
     final button = tester.widget<FilledButton>(find.byType(FilledButton));
@@ -241,6 +318,7 @@ void main() {
     await tester.pump();
     expect(
         find.text('Unable to unlock vault. Please try again.'), findsOneWidget);
+    expect(find.text('Unlocking…'), findsNothing);
   });
 
   testWidgets(

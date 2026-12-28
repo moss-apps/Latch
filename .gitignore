@@ -75,6 +75,7 @@ pocketbase/pb_data/
 # graphify knowledge graph (regenerated locally)
 graphify-out/
 docs/local_server_testing.md
+docs/security_setup_and_unlock_performance.md
 
 # Size optimization profiling artifacts (regenerated via flutter build appbundle --analyze-size + bundletool)
 docs/baseline_artifacts/
