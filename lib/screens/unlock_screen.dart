@@ -30,6 +30,9 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
   bool _isLoading = true;
   bool _isAuthenticating = false;
   bool _autofillEnabled = false;
+  bool _biometricEnabled = false;
+  bool _isBiometricAuthenticating = false;
+  String _biometricLabel = 'Biometric';
   String? _backupAuthMethod;
   bool _showingBackupAuth = false;
   final TextEditingController _passwordController = TextEditingController();
@@ -116,6 +119,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
       _unlockSecurityState = config.securityState;
       _backupAuthMethod = config.backupAuthMethod;
       _autofillEnabled = config.autofillEnabled;
+      _biometricEnabled = config.biometricEnabled;
       _isLoading = false;
       _cleanupFailed = false;
       _loadFailed = false;
@@ -125,6 +129,9 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
       if (mounted) PerformanceMarks.unlockScreenReadyFrame();
     });
     _syncLockoutTimer();
+    if (config.biometricEnabled && config.authMethod != 'biometric') {
+      unawaited(_loadBiometricLabel());
+    }
 
     // Auto-trigger biometric once if that's the method.
     if (config.authMethod == 'biometric' &&
@@ -133,6 +140,16 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
         !_autoBiometricAttempted) {
       _autoBiometricAttempted = true;
       unawaited(_handleBiometricAuth(showError: false));
+    }
+  }
+
+  Future<void> _loadBiometricLabel() async {
+    try {
+      final label = await _coordinator.getBiometricDisplayName();
+      if (!mounted || label.isEmpty) return;
+      setState(() => _biometricLabel = label);
+    } catch (_) {
+      // Keep the generic label.
     }
   }
 
@@ -249,8 +266,9 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
         return;
       case UnlockStatus.biometricKeyError:
         setState(() {
-          _errorMessage =
-              'Unable to unlock vault. Please use your backup credential.';
+          _errorMessage = _authMethod == 'pin' || _authMethod == 'password'
+              ? 'Unable to unlock vault. Please use your PIN or password.'
+              : 'Unable to unlock vault. Please use your backup credential.';
         });
         return;
       case UnlockStatus.internalError:
@@ -380,6 +398,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
 
     setState(() {
       _isAuthenticating = true;
+      _isBiometricAuthenticating = true;
       if (showError) {
         _errorMessage = null;
       }
@@ -405,8 +424,9 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
       PerformanceMarks.unlockAuthReturned();
       if (mounted && showError) {
         setState(() {
-          _errorMessage =
-              'Unable to unlock vault. Please use your backup credential.';
+          _errorMessage = _authMethod == 'pin' || _authMethod == 'password'
+              ? 'Unable to unlock vault. Please use your PIN or password.'
+              : 'Unable to unlock vault. Please use your backup credential.';
         });
         _scheduleResultFrameMark();
       }
@@ -414,6 +434,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
       if (mounted && !unlocked) {
         setState(() {
           _isAuthenticating = false;
+          _isBiometricAuthenticating = false;
         });
       }
     }
@@ -555,13 +576,69 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
       return _wrapAutofill(_buildBackupAuthWidget());
     }
     if (_authMethod == 'pin') {
-      return _wrapAutofill(_buildPinAuth());
+      return _buildCredentialAuth(_wrapAutofill(_buildPinAuth()));
     } else if (_authMethod == 'password') {
-      return _wrapAutofill(_buildPasswordAuth());
+      return _buildCredentialAuth(_wrapAutofill(_buildPasswordAuth()));
     } else if (_authMethod == 'biometric') {
       return _buildBiometricAuth();
     }
     return const SizedBox.shrink();
+  }
+
+  Widget _buildCredentialAuth(Widget primary) {
+    if (!_biometricEnabled) return primary;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildQuickBiometricButton(),
+        const SizedBox(height: 16),
+        primary,
+      ],
+    );
+  }
+
+  String get _quickUnlockLabel {
+    switch (_biometricLabel) {
+      case 'Fingerprint':
+        return 'Use fingerprint';
+      case 'Face ID':
+        return 'Use Face ID';
+      case 'Biometric':
+        return 'Use biometrics';
+      default:
+        return 'Use $_biometricLabel';
+    }
+  }
+
+  Widget _buildQuickBiometricButton() {
+    return OutlinedButton.icon(
+      key: const ValueKey('quick_biometric_unlock_button'),
+      onPressed: _inputEnabled ? () => _handleBiometricAuth() : null,
+      style: OutlinedButton.styleFrom(
+        foregroundColor: context.textPrimary,
+        minimumSize: const Size.fromHeight(52),
+        side: BorderSide(color: context.borderColor),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+        ),
+        textStyle: const TextStyle(
+          fontFamily: 'GoogleSansFlex',
+          fontSize: 15,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+      icon: _isBiometricAuthenticating
+          ? SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.2,
+                color: context.accentColor,
+              ),
+            )
+          : Icon(Icons.fingerprint, color: context.accentColor, size: 22),
+      label: Text(_quickUnlockLabel),
+    );
   }
 
   Widget _wrapAutofill(Widget child) {
@@ -908,9 +985,26 @@ class _PasswordInputFieldState extends State<_PasswordInputField> {
           borderRadius: BorderRadius.circular(14),
           borderSide: BorderSide(color: context.borderColor),
         ),
+        disabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: context.borderColor),
+        ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
           borderSide: BorderSide(color: context.accentColor, width: 1.6),
+        ),
+        errorBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(
+            color: context.isDarkMode ? AppColors.darkError : AppColors.error,
+          ),
+        ),
+        focusedErrorBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(
+            color: context.isDarkMode ? AppColors.darkError : AppColors.error,
+            width: 1.6,
+          ),
         ),
       ),
       onChanged: widget.onChanged,

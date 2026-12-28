@@ -4,9 +4,7 @@ import '../widgets/animated_latch_logo.dart';
 import '../widgets/auth_method_card.dart';
 import 'pin_setup_screen.dart';
 import 'password_setup_screen.dart';
-import 'biometric_setup_screen.dart';
 import 'restore_setup_screen.dart';
-import '../services/auth_service.dart';
 
 /// First-time authentication method selection screen.
 class AuthMethodSelectionScreen extends StatefulWidget {
@@ -21,8 +19,6 @@ class _AuthMethodSelectionScreenState extends State<AuthMethodSelectionScreen>
     with SingleTickerProviderStateMixin {
   static const double _logoSize = 80;
 
-  final AuthService _authService = AuthService();
-  bool _isBiometricAvailable = false;
   bool _launched = false;
   bool _liftReady = false;
 
@@ -47,12 +43,6 @@ class _AuthMethodSelectionScreenState extends State<AuthMethodSelectionScreen>
   // Lift: needs screen height, so it's built in didChangeDependencies.
   late Animation<double> _liftTranslate;
   late Animation<double> _liftScale;
-
-  @override
-  void initState() {
-    super.initState();
-    _checkBiometricAvailability();
-  }
 
   @override
   void didChangeDependencies() {
@@ -84,12 +74,6 @@ class _AuthMethodSelectionScreenState extends State<AuthMethodSelectionScreen>
   void dispose() {
     _controller.dispose();
     super.dispose();
-  }
-
-  Future<void> _checkBiometricAvailability() async {
-    final isAvailable = await _authService.isBiometricAvailable();
-    if (!mounted) return;
-    setState(() => _isBiometricAvailable = isAvailable);
   }
 
   Animation<double> _fadeIn(double a, double b, [Curve c = Curves.easeOut]) =>
@@ -217,39 +201,6 @@ class _AuthMethodSelectionScreenState extends State<AuthMethodSelectionScreen>
                             builder: (context) => const PasswordSetupScreen(),
                           ),
                         ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    _entrance(
-                      a: 0.76,
-                      b: 0.90,
-                      dy: 28,
-                      child: AuthMethodCard(
-                        icon: Icons.fingerprint,
-                        title: 'Biometrics',
-                        description: _isBiometricAvailable
-                            ? 'Use your fingerprint'
-                            : 'Not available on this device',
-                        onTap: _isBiometricAvailable
-                            ? () => Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                    builder: (context) =>
-                                        const BiometricSetupScreen(),
-                                  ),
-                                )
-                            : () {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      'Biometric authentication is not available on this device',
-                                      style: TextStyle(
-                                          fontFamily: 'GoogleSansFlex'),
-                                    ),
-                                    backgroundColor: AppColors.error,
-                                  ),
-                                );
-                              },
                       ),
                     ),
                     const SizedBox(height: 16),

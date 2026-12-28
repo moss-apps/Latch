@@ -6,11 +6,13 @@ class UnlockConfiguration {
   final UnlockSecurityState securityState;
   final String? backupAuthMethod;
   final bool autofillEnabled;
+  final bool biometricEnabled;
 
   const UnlockConfiguration({
     required this.authMethod,
     required this.securityState,
     required this.backupAuthMethod,
     required this.autofillEnabled,
+    this.biometricEnabled = false,
   });
 }

@@ -1,351 +1,250 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
-import '../themes/app_colors.dart';
+
 import '../services/auth_service.dart';
-import '../widgets/adaptive_logo.dart';
-import '../services/session_service.dart';
+import '../utils/toast_utils.dart';
+import '../widgets/security/current_credential_verifier.dart';
+import '../widgets/security/password_strength_meter.dart';
+import '../widgets/security/security_components.dart';
+import '../widgets/security/security_password_field.dart';
+import '../widgets/security/security_setup_scaffold.dart';
+import 'fingerprint_setup_screen.dart';
+import 'gallery_vault_screen.dart';
 
 class PasswordSetupScreen extends StatefulWidget {
-  const PasswordSetupScreen({super.key});
+  const PasswordSetupScreen({
+    super.key,
+    this.authService,
+    this.isChange = false,
+    this.currentAuthMethod,
+  });
+
+  final AuthService? authService;
+  final bool isChange;
+  final String? currentAuthMethod;
 
   @override
   State<PasswordSetupScreen> createState() => _PasswordSetupScreenState();
 }
 
 class _PasswordSetupScreenState extends State<PasswordSetupScreen> {
-  final AuthService _authService = AuthService();
+  late final AuthService _authService;
   final TextEditingController _passwordController = TextEditingController();
-  final TextEditingController _confirmPasswordController =
-      TextEditingController();
-  bool _isConfirmation = false;
+  final TextEditingController _confirmController = TextEditingController();
+  final FocusNode _confirmFocus = FocusNode();
+
+  bool _isInitializing = false;
+  bool _showForm = true;
+  bool _isSaving = false;
+  String? _currentMethod;
+  String? _backupMethod;
   String? _errorMessage;
-  bool _isLoading = false;
-  bool _obscurePassword = true;
-  bool _obscureConfirmPassword = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _authService = widget.authService ?? AuthService();
+    if (widget.isChange) {
+      _showForm = false;
+      _isInitializing = true;
+      _loadCurrentCredentialInfo();
+    }
+  }
 
   @override
   void dispose() {
     _passwordController.dispose();
-    _confirmPasswordController.dispose();
+    _confirmController.dispose();
+    _confirmFocus.dispose();
     super.dispose();
   }
 
-  Future<void> _handleContinue() async {
-    final password = _passwordController.text;
+  Future<void> _loadCurrentCredentialInfo() async {
+    try {
+      final results = await Future.wait<Object?>([
+        widget.currentAuthMethod != null
+            ? Future<String?>.value(widget.currentAuthMethod)
+            : _authService.getAuthMethod(),
+        _authService.getBackupAuthMethod(),
+      ]);
+      if (!mounted) return;
+      final method = results[0] as String?;
+      final hasPrimary =
+          method == 'pin' || method == 'password' || method == 'biometric';
+      setState(() {
+        _isInitializing = false;
+        _currentMethod = method;
+        _backupMethod = results[1] as String?;
+        _showForm = !hasPrimary;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isInitializing = false;
+        _showForm = true;
+      });
+    }
+  }
 
+  bool get _hasMismatch =>
+      _confirmController.text.isNotEmpty &&
+      _confirmController.text != _passwordController.text;
+
+  void _handleBack() {
+    if (_isSaving || _isInitializing) return;
+    if (widget.isChange && !_showForm) {
+      Navigator.of(context).maybePop();
+      return;
+    }
+    if (widget.isChange && _currentMethod != null) {
+      setState(() {
+        _showForm = false;
+        _passwordController.clear();
+        _confirmController.clear();
+        _errorMessage = null;
+      });
+      return;
+    }
+    Navigator.of(context).maybePop();
+  }
+
+  void _onChanged() {
+    setState(() {
+      _errorMessage = null;
+    });
+  }
+
+  Future<void> _submit() async {
+    if (_isSaving) return;
+    final password = _passwordController.text;
     final strength = AuthService.validatePasswordStrength(password);
     if (strength.isBlocking) {
+      setState(() => _errorMessage = strength.label);
+      return;
+    }
+    if (_confirmController.text != password) {
+      setState(() => _errorMessage = null);
+      _confirmFocus.requestFocus();
+      return;
+    }
+
+    setState(() {
+      _isSaving = true;
+      _errorMessage = null;
+    });
+
+    bool ok;
+    try {
+      ok = widget.isChange
+          ? await _authService.setPasswordAfterVerification(password)
+          : await _authService.createPassword(password);
+    } catch (_) {
+      ok = false;
+    }
+    if (!mounted) return;
+
+    if (!ok) {
       setState(() {
-        _errorMessage = strength.label;
+        _isSaving = false;
+        _errorMessage = 'Failed to save password. Please try again.';
       });
       return;
     }
 
-    if (!_isConfirmation) {
-      setState(() {
-        _isConfirmation = true;
-        _errorMessage = null;
-      });
-    } else {
-      final confirmPassword = _confirmPasswordController.text;
-
-      if (confirmPassword != password) {
-        setState(() {
-          _errorMessage = 'Passwords do not match';
-        });
-        return;
-      }
-
-      setState(() {
-        _isLoading = true;
-        _errorMessage = null;
-      });
-
-      final success = await _authService.createPassword(password);
-
-      if (success && mounted) {
-        SessionService.instance.unlock();
-      } else if (mounted) {
-        setState(() {
-          _isLoading = false;
-          _errorMessage = 'Failed to save password. Please try again.';
-        });
-      }
+    if (widget.isChange) {
+      ToastUtils.showSuccess('Password changed successfully');
+      if (!mounted) return;
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const GalleryVaultScreen()),
+        (route) => false,
+      );
+      return;
     }
+
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(
+        builder: (_) => FingerprintSetupScreen(
+          isOnboarding: true,
+          authService: _authService,
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: context.backgroundColor,
-      appBar: AppBar(
-        leading: IconButton(
-          icon: Icon(Icons.arrow_back, color: context.textPrimary),
-          onPressed: _isLoading
-              ? null
-              : () {
-                  if (_isConfirmation) {
-                    setState(() {
-                      _isConfirmation = false;
-                      _confirmPasswordController.clear();
-                      _errorMessage = null;
-                    });
-                  } else {
-                    Navigator.pop(context);
-                  }
-                },
-        ),
-        title: Text(
-          _isConfirmation ? 'Confirm Password' : 'Create Password',
-          style: TextStyle(
-            fontFamily: 'GoogleSansFlex',
-            color: context.textPrimary,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-      ),
-      body: Stack(
-        children: [
-          _isLoading
-              ? Center(
-                  child: CircularProgressIndicator(
-                    color: context.accentColor,
-                  ),
-                )
-              : SafeArea(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24.0),
-                    child: Column(
-                      children: [
-                        const Spacer(),
-                        _buildIcon(),
-                        const SizedBox(height: 32),
-                        _buildInstruction(),
-                        const SizedBox(height: 48),
-                        _buildInputField(),
-                        const SizedBox(height: 24),
-                        if (_errorMessage != null) _buildError(),
-                        const Spacer(),
-                        _buildContinueButton(),
-                        const SizedBox(height: 24),
-                      ],
-                    ),
-                  ),
-                ),
-        ],
-      ),
-    );
-  }
+    if (_isInitializing) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
 
-  Widget _buildIcon() {
-    return Container(
-      width: 120,
-      height: 120,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
-        color: context.isDarkMode
-            ? Colors.white.withValues(alpha: 0.08)
-            : Colors.white.withValues(alpha: 0.15),
-        border: Border.all(
-          color: context.isDarkMode
-              ? Colors.white.withValues(alpha: 0.15)
-              : Colors.white.withValues(alpha: 0.2),
-          width: 1.5,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: context.accentColor.withValues(alpha: 0.15),
-            blurRadius: 24,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(16),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-          child: const Padding(
-            padding: EdgeInsets.all(24),
-            child: AdaptiveLogo(size: 72),
-          ),
-        ),
-      ),
-    );
-  }
+    if (widget.isChange &&
+        !_showForm &&
+        _currentMethod != null &&
+        _currentMethod != 'none') {
+      return CurrentCredentialVerifier(
+        authService: _authService,
+        currentMethod: _currentMethod!,
+        backupMethod: _backupMethod,
+        onBack: _handleBack,
+        onVerified: () {
+          setState(() {
+            _showForm = true;
+            _errorMessage = null;
+          });
+        },
+      );
+    }
 
-  Widget _buildInstruction() {
-    return Text(
-      _isConfirmation
-          ? 'Enter your password again to confirm'
-          : 'Create a secure password',
-      style: TextStyle(
-        fontSize: 18,
-        color: context.textSecondary,
-        fontFamily: 'GoogleSansFlex',
+    final password = _passwordController.text;
+    return SecuritySetupScaffold(
+      icon: Icons.key_outlined,
+      title: 'Create your password',
+      subtitle: 'Use a password you can remember.',
+      onBack: _handleBack,
+      footer: SecurityPrimaryButton(
+        key: const ValueKey('set_password_button'),
+        label: 'Set password',
+        isLoading: _isSaving,
+        onPressed: _submit,
       ),
-      textAlign: TextAlign.center,
-    );
-  }
-
-  Widget _buildInputField() {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-        child: Container(
-          padding: const EdgeInsets.all(24),
-          decoration: BoxDecoration(
-            color: context.isDarkMode
-                ? Colors.white.withValues(alpha: 0.05)
-                : Colors.white.withValues(alpha: 0.15),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: context.isDarkMode
-                  ? Colors.white.withValues(alpha: 0.1)
-                  : Colors.white.withValues(alpha: 0.2),
-              width: 1,
-            ),
-          ),
-          child: TextField(
-            controller: _isConfirmation
-                ? _confirmPasswordController
-                : _passwordController,
-            obscureText:
-                _isConfirmation ? _obscureConfirmPassword : _obscurePassword,
-            style: TextStyle(
-              fontFamily: 'GoogleSansFlex',
-              fontSize: 16,
-              color: context.textPrimary,
-            ),
-            decoration: InputDecoration(
-              labelText: _isConfirmation ? 'Confirm Password' : 'Password',
-              labelStyle: TextStyle(
-                fontFamily: 'GoogleSansFlex',
-                color: context.textSecondary,
-              ),
-              hintText: _isConfirmation
-                  ? 'Re-enter your password'
-                  : 'Enter your password',
-              hintStyle: TextStyle(
-                fontFamily: 'GoogleSansFlex',
-                color: context.textTertiary,
-              ),
-              filled: true,
-              fillColor: context.isDarkMode
-                  ? Colors.white.withValues(alpha: 0.05)
-                  : Colors.black.withValues(alpha: 0.03),
-              suffixIcon: IconButton(
-                icon: Icon(
-                  (_isConfirmation ? _obscureConfirmPassword : _obscurePassword)
-                      ? Icons.visibility_outlined
-                      : Icons.visibility_off_outlined,
-                  color: context.textTertiary,
-                ),
-                onPressed: () {
-                  setState(() {
-                    if (_isConfirmation) {
-                      _obscureConfirmPassword = !_obscureConfirmPassword;
-                    } else {
-                      _obscurePassword = !_obscurePassword;
-                    }
-                  });
-                },
-              ),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide.none,
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide.none,
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: context.accentColor, width: 2),
-              ),
-            ),
-            onChanged: (_) {
-              if (_errorMessage != null) {
-                setState(() {
-                  _errorMessage = null;
-                });
-              }
-            },
-          ),
+      children: [
+        SecurityPasswordField(
+          key: const ValueKey('password_field'),
+          toggleKey: const ValueKey('password_visibility_toggle'),
+          controller: _passwordController,
+          label: 'Password',
+          hintText: 'Enter your password',
+          enabled: !_isSaving,
+          textInputAction: TextInputAction.next,
+          autofillHints: const [AutofillHints.newPassword],
+          onChanged: (_) => _onChanged(),
+          onSubmitted: (_) => _confirmFocus.requestFocus(),
         ),
-      ),
-    );
-  }
-
-  Widget _buildError() {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(12),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-        child: Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: AppColors.error.withValues(alpha: 0.1),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: AppColors.error.withValues(alpha: 0.2),
-              width: 1,
-            ),
-          ),
-          child: Text(
-            _errorMessage!,
-            style: TextStyle(
-              color: AppColors.error,
-              fontSize: 14,
-              fontFamily: 'GoogleSansFlex',
-            ),
-          ),
+        const SizedBox(height: 12),
+        PasswordStrengthMeter(password: password),
+        const SizedBox(height: 10),
+        PasswordRequirementRow(
+          met: password.length >= AuthService.minPasswordLength,
         ),
-      ),
-    );
-  }
-
-  Widget _buildContinueButton() {
-    return Container(
-      width: double.infinity,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
-        gradient: LinearGradient(
-          colors: [
-            context.accentColor,
-            context.accentColor.withValues(alpha: 0.8),
-          ],
+        const SizedBox(height: 20),
+        SecurityPasswordField(
+          key: const ValueKey('confirm_password_field'),
+          toggleKey: const ValueKey('confirm_password_visibility_toggle'),
+          controller: _confirmController,
+          focusNode: _confirmFocus,
+          label: 'Confirm password',
+          hintText: 'Re-enter your password',
+          enabled: !_isSaving,
+          textInputAction: TextInputAction.done,
+          autofillHints: const [AutofillHints.newPassword],
+          errorText: _hasMismatch ? 'Passwords do not match' : null,
+          onChanged: (_) => _onChanged(),
+          onSubmitted: (_) => _submit(),
         ),
-        boxShadow: [
-          BoxShadow(
-            color: context.accentColor.withValues(alpha: 0.4),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: ElevatedButton(
-        onPressed: _handleContinue,
-        style: ElevatedButton.styleFrom(
-          backgroundColor: Colors.transparent,
-          shadowColor: Colors.transparent,
-          padding: const EdgeInsets.symmetric(vertical: 16),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-          ),
-        ),
-        child: Text(
-          _isConfirmation ? 'Confirm' : 'Continue',
-          style: const TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.w600,
-            fontFamily: 'GoogleSansFlex',
-            color: Colors.white,
-          ),
-        ),
-      ),
+        const SizedBox(height: 14),
+        SecurityErrorBanner(message: _errorMessage),
+      ],
     );
   }
 }
