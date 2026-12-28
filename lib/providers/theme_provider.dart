@@ -11,8 +11,14 @@ const String _accentColorKey = 'accent_color';
 
 /// Theme mode notifier for managing app theme state
 class ThemeModeNotifier extends Notifier<ThemeMode> {
+  // ProviderScope is rebuilt per session generation; keeping the last loaded
+  // value avoids a light-theme flash when unlocking into the vault.
+  static ThemeMode? _cachedMode;
+
   @override
   ThemeMode build() {
+    final cached = _cachedMode;
+    if (cached != null) return cached;
     _loadThemeMode();
     return ThemeMode.light; // Default to light mode
   }
@@ -22,8 +28,10 @@ class ThemeModeNotifier extends Notifier<ThemeMode> {
     final prefs = await SharedPreferences.getInstance();
     // Default to ThemeMode.light (index 1) if not set
     final themeModeIndex = prefs.getInt(_themeModeKey) ?? ThemeMode.light.index;
-    state =
+    final mode =
         ThemeMode.values[themeModeIndex.clamp(0, ThemeMode.values.length - 1)];
+    _cachedMode = mode;
+    state = mode;
   }
 
   /// Save theme mode to SharedPreferences
@@ -34,12 +42,15 @@ class ThemeModeNotifier extends Notifier<ThemeMode> {
 
   /// Toggle between light and dark mode
   Future<void> toggleTheme() async {
-    state = state == ThemeMode.light ? ThemeMode.dark : ThemeMode.light;
-    await _saveThemeMode(state);
+    final mode = state == ThemeMode.light ? ThemeMode.dark : ThemeMode.light;
+    _cachedMode = mode;
+    state = mode;
+    await _saveThemeMode(mode);
   }
 
   /// Set specific theme mode
   Future<void> setThemeMode(ThemeMode mode) async {
+    _cachedMode = mode;
     state = mode;
     await _saveThemeMode(mode);
   }
@@ -50,8 +61,12 @@ class ThemeModeNotifier extends Notifier<ThemeMode> {
 
 /// Accent color notifier for managing app accent color
 class AccentColorNotifier extends Notifier<AccentColorOption> {
+  static AccentColorOption? _cachedAccent;
+
   @override
   AccentColorOption build() {
+    final cached = _cachedAccent;
+    if (cached != null) return cached;
     _loadAccentColor();
     return AccentColors.blue; // Default to blue
   }
@@ -60,7 +75,9 @@ class AccentColorNotifier extends Notifier<AccentColorOption> {
   Future<void> _loadAccentColor() async {
     final prefs = await SharedPreferences.getInstance();
     final colorId = prefs.getString(_accentColorKey) ?? 'blue';
-    state = AccentColors.getById(colorId) ?? AccentColors.blue;
+    final accent = AccentColors.getById(colorId) ?? AccentColors.blue;
+    _cachedAccent = accent;
+    state = accent;
   }
 
   /// Save accent color to SharedPreferences
@@ -71,6 +88,7 @@ class AccentColorNotifier extends Notifier<AccentColorOption> {
 
   /// Set accent color
   Future<void> setAccentColor(AccentColorOption color) async {
+    _cachedAccent = color;
     state = color;
     await _saveAccentColor(color);
   }

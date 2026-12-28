@@ -168,6 +168,27 @@ class EncryptionService {
     }
   }
 
+  /// Whether the real vault's master key is wrapped with the credential.
+  ///
+  /// Only wrapped keys authenticate the credential while unwrapping, so
+  /// speculative unlock is limited to this format; legacy and first-time keys
+  /// must wait for credential verification before being wrapped.
+  Future<bool> isMasterKeyWrapped() async {
+    return await _storage.read(key: _keyVersionKey) == '1';
+  }
+
+  /// Drop a cached real master key without ending the current session.
+  ///
+  /// Used when a speculative key unwrap finished before credential verification
+  /// rejected or failed the attempt.
+  void discardCachedMasterKey() {
+    final key = _cachedMasterKey;
+    if (key != null) {
+      key.fillRange(0, key.length, 0);
+    }
+    _cachedMasterKey = null;
+  }
+
   /// Unlock master key using user credential (PIN/password).
   /// Handles first-time key creation, legacy migration, and normal unwrap.
   Future<Uint8List> unlockMasterKey(String credential,
