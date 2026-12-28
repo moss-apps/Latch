@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
+import android.util.Base64
 import android.view.Display
 import android.view.WindowManager
 import androidx.core.content.FileProvider
@@ -24,6 +25,8 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 
 class MainActivity: FlutterFragmentActivity() {
     private val CHANNEL = "com.mossapps.locker/autokill"
@@ -38,6 +41,7 @@ class MainActivity: FlutterFragmentActivity() {
     private val INSTALL_SOURCE_CHANNEL = "com.mossapps.locker/install_source"
     private val PB_CHANNEL = "com.mossapps.locker/pb"
     private val SHARE_CHANNEL = "com.mossapps.locker/share_intake"
+    private val PBKDF2_CHANNEL = "com.mossapps.locker/pbkdf2"
 
     private data class ShareItem(
         val id: String,
@@ -72,6 +76,7 @@ class MainActivity: FlutterFragmentActivity() {
     private var mediaRecorder: MediaRecorder? = null
     private var currentRecordingPath: String? = null
     private var isRecording = false
+    private var nativePbkdf2Available: Boolean? = null
     private var amplitudeSink: EventChannel.EventSink? = null
     private val amplitudeHandler = Handler(Looper.getMainLooper())
     private val amplitudeRunnable = object : Runnable {
@@ -219,6 +224,13 @@ class MainActivity: FlutterFragmentActivity() {
             }
         }
 
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, PBKDF2_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "derive" -> derivePbkdf2(call, result)
+                else -> result.notImplemented()
+            }
+        }
+
         val shareChannelInstance =
             MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SHARE_CHANNEL)
         shareChannel = shareChannelInstance
@@ -330,6 +342,88 @@ class MainActivity: FlutterFragmentActivity() {
             name = uri.lastPathSegment?.substringAfterLast('/')
         }
         return name to size
+    }
+
+    private external fun nativePbkdf2(
+        password: ByteArray,
+        salt: ByteArray,
+        iterations: Int,
+        keyLength: Int,
+    ): ByteArray?
+
+    private external fun nativePbkdf2SelfTest(): Boolean
+
+    @Synchronized
+    private fun ensureNativePbkdf2Loaded(): Boolean {
+        nativePbkdf2Available?.let { return it }
+        val available = try {
+            System.loadLibrary("latch_pbkdf2")
+            nativePbkdf2SelfTest()
+        } catch (_: LinkageError) {
+            false
+        }
+        nativePbkdf2Available = available
+        return available
+    }
+
+    private fun tryNativePbkdf2(
+        password: String,
+        salt: ByteArray,
+        iterations: Int,
+        keyLength: Int,
+    ): ByteArray? {
+        if (!ensureNativePbkdf2Loaded()) return null
+        val passwordBytes = password.toByteArray(Charsets.UTF_8)
+        return try {
+            nativePbkdf2(passwordBytes, salt, iterations, keyLength)
+        } catch (_: LinkageError) {
+            null
+        } finally {
+            passwordBytes.fill(0)
+        }
+    }
+
+    private fun derivePbkdf2Platform(
+        password: String,
+        salt: ByteArray,
+        iterations: Int,
+        keyLength: Int,
+    ): ByteArray {
+        val spec = PBEKeySpec(password.toCharArray(), salt, iterations, keyLength * 8)
+        return try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                .generateSecret(spec)
+                .encoded
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    private fun derivePbkdf2(call: MethodCall, result: MethodChannel.Result) {
+        val password = call.argument<String>("password")
+        val saltBase64 = call.argument<String>("salt")
+        val iterations = call.argument<Number>("iterations")?.toInt()
+        val keyLength = call.argument<Number>("keyLength")?.toInt() ?: 32
+        if (password == null || saltBase64 == null || iterations == null ||
+            iterations <= 0 || keyLength <= 0) {
+            result.error("INVALID_ARGUMENT", "Invalid PBKDF2 parameters", null)
+            return
+        }
+
+        Thread {
+            try {
+                val salt = Base64.decode(saltBase64, Base64.DEFAULT)
+                val secret = tryNativePbkdf2(password, salt, iterations, keyLength)
+                    ?: derivePbkdf2Platform(password, salt, iterations, keyLength)
+                val encoded = Base64.encodeToString(secret, Base64.NO_WRAP)
+                secret.fill(0)
+                Handler(Looper.getMainLooper()).post { result.success(encoded) }
+            } catch (e: Exception) {
+                Handler(Looper.getMainLooper()).post {
+                    result.error("PBKDF2_FAILED", e.message, null)
+                }
+            }
+        }.start()
     }
 
     private fun stageShare(call: MethodCall, result: MethodChannel.Result) {

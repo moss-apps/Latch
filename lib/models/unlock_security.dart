@@ -1,3 +1,5 @@
+import 'package:local_auth/local_auth.dart';
+
 enum BiometricAuthenticationStatus {
   success,
   failed,
@@ -16,6 +18,26 @@ class BiometricAuthenticationResult {
   bool get shouldCountAsFailedUnlock =>
       status == BiometricAuthenticationStatus.failed ||
       status == BiometricAuthenticationStatus.lockedOut;
+}
+
+enum BiometricAvailabilityStatus {
+  available,
+  notEnrolled,
+  unavailable,
+}
+
+class BiometricAvailability {
+  final BiometricAvailabilityStatus status;
+  final List<BiometricType> types;
+
+  const BiometricAvailability({
+    required this.status,
+    this.types = const [],
+  });
+
+  bool get isAvailable => status == BiometricAvailabilityStatus.available;
+  bool get isNotEnrolled => status == BiometricAvailabilityStatus.notEnrolled;
+  bool get isUnavailable => status == BiometricAvailabilityStatus.unavailable;
 }
 
 class UnlockSecurityState {

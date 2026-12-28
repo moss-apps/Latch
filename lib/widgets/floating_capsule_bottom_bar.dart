@@ -396,27 +396,23 @@ class _ScrollableTabsState extends State<_ScrollableTabs> {
   }
 
   @override
-  Widget build(BuildContext context) => Scrollbar(
+  Widget build(BuildContext context) => SingleChildScrollView(
         controller: _controller,
-        thumbVisibility: true,
-        child: SingleChildScrollView(
-          controller: _controller,
-          scrollDirection: Axis.horizontal,
-          child: Row(children: [
-            for (var i = 0; i < widget.children.length; i++)
-              Focus(
-                onFocusChange: (focused) {
-                  final context = _keys[i]?.currentContext;
-                  if (focused && context != null) {
-                    Scrollable.ensureVisible(context,
-                        alignment: 0.5, duration: Duration.zero);
-                  }
-                },
-                child: KeyedSubtree(
-                    key: _keys.putIfAbsent(i, GlobalKey.new),
-                    child: widget.children[i]),
-              ),
-          ]),
-        ),
+        scrollDirection: Axis.horizontal,
+        child: Row(children: [
+          for (var i = 0; i < widget.children.length; i++)
+            Focus(
+              onFocusChange: (focused) {
+                final context = _keys[i]?.currentContext;
+                if (focused && context != null) {
+                  Scrollable.ensureVisible(context,
+                      alignment: 0.5, duration: Duration.zero);
+                }
+              },
+              child: KeyedSubtree(
+                  key: _keys.putIfAbsent(i, GlobalKey.new),
+                  child: widget.children[i]),
+            ),
+        ]),
       );
 }

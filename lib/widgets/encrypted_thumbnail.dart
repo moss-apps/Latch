@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/vaulted_file.dart';
 import '../providers/vault_providers.dart';
+import '../themes/app_colors.dart';
 
 class EncryptedThumbnail extends ConsumerStatefulWidget {
   final VaultedFile file;
@@ -136,16 +137,7 @@ class _ThumbLoading extends StatelessWidget {
   const _ThumbLoading();
   @override
   Widget build(BuildContext context) {
-    return Container(
-      color: Colors.grey.shade200,
-      child: const Center(
-        child: SizedBox(
-          width: 20,
-          height: 20,
-          child: CircularProgressIndicator(strokeWidth: 2),
-        ),
-      ),
-    );
+    return ColoredBox(color: context.backgroundSecondary);
   }
 }
 

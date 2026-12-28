@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../themes/app_colors.dart';
+import 'security/pin_indicator_row.dart';
+import 'security/pin_keypad.dart';
 
 // Custom PIN input widget with numeric keypad.
 class PinInputController {
@@ -27,6 +29,12 @@ class PinInputWidget extends StatefulWidget {
   final bool enabled;
   final bool autofillEnabled;
   final bool isLoading;
+  final String? loadingLabel;
+  final bool showCard;
+  final bool showHeader;
+  final bool showKeypad;
+  final bool focusOnTap;
+  final bool hapticsEnabled;
 
   const PinInputWidget({
     super.key,
@@ -37,6 +45,12 @@ class PinInputWidget extends StatefulWidget {
     this.enabled = true,
     this.autofillEnabled = false,
     this.isLoading = false,
+    this.loadingLabel,
+    this.showCard = true,
+    this.showHeader = true,
+    this.showKeypad = true,
+    this.focusOnTap = true,
+    this.hapticsEnabled = true,
   });
 
   @override
@@ -84,130 +98,171 @@ class _PinInputWidgetState extends State<PinInputWidget> {
     }
   }
 
+  void _handleDigit(String digit) {
+    if (!widget.enabled || widget.isLoading) return;
+    if (_textController.text.length >= _pinLength) return;
+    final next = _textController.text + digit;
+    _textController.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
+    _handlePinChanged(next);
+  }
+
+  void _handleBackspace() {
+    if (!widget.enabled || widget.isLoading) return;
+    final current = _textController.text;
+    if (current.isEmpty) return;
+    final next = current.substring(0, current.length - 1);
+    _textController.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
+    _handlePinChanged(next);
+  }
+
   void _clearPin() {
     _lastPin = '';
     _textController.clear();
-    FocusScope.of(context).requestFocus(_focusNode);
+    if (widget.focusOnTap) {
+      FocusScope.of(context).requestFocus(_focusNode);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: context.surfaceColor,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: context.borderColor),
-      ),
-      child: GestureDetector(
-        onTap: widget.enabled
-            ? () => FocusScope.of(context).requestFocus(_focusNode)
-            : null,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'PIN',
-              style: TextStyle(
-                fontFamily: 'GoogleSansFlex',
-                color: context.textSecondary,
-              ),
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (widget.showHeader) ...[
+          Text(
+            'PIN',
+            style: TextStyle(
+              fontFamily: 'GoogleSansFlex',
+              color: context.textSecondary,
             ),
-            const SizedBox(height: 6),
-            Text(
-              'Enter your 6-digit PIN',
-              style: TextStyle(
-                fontFamily: 'GoogleSansFlex',
-                color: context.textTertiary,
-                fontSize: 13,
-              ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Enter your 6-digit PIN',
+            style: TextStyle(
+              fontFamily: 'GoogleSansFlex',
+              color: context.textTertiary,
+              fontSize: 13,
             ),
-            const SizedBox(height: 16),
-            if (widget.isLoading)
-              const SizedBox(
-                height: 48,
-                width: double.infinity,
-                child: Center(
-                  child: SizedBox(
+          ),
+          const SizedBox(height: 16),
+        ],
+        if (widget.isLoading)
+          SizedBox(
+            height: 48,
+            width: double.infinity,
+            child: Center(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
                     width: 24,
                     height: 24,
-                    child: CircularProgressIndicator(strokeWidth: 2.4),
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.4,
+                      color: context.accentColor,
+                    ),
                   ),
-                ),
-              )
-            else
-              ValueListenableBuilder<TextEditingValue>(
-                valueListenable: _textController,
-                builder: (context, value, _) {
-                  final pinLength = value.text.length;
-                  return Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: List.generate(_pinLength, (index) {
-                      final isFilled = index < pinLength;
-                      return AnimatedContainer(
-                        duration: const Duration(milliseconds: 150),
-                        curve: Curves.easeOut,
-                        width: 40,
-                        height: 48,
-                        decoration: BoxDecoration(
-                          color: isFilled
-                              ? context.accentColor.withValues(alpha: 0.12)
-                              : context.backgroundSecondary,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: isFilled
-                                ? context.accentColor
-                                : context.dividerColor,
-                            width: isFilled ? 1.4 : 1,
-                          ),
-                        ),
-                        child: Center(
-                          child: AnimatedScale(
-                            scale: isFilled ? 1 : 0,
-                            duration: const Duration(milliseconds: 120),
-                            curve: Curves.easeOut,
-                            child: Container(
-                              width: 12,
-                              height: 12,
-                              decoration: BoxDecoration(
-                                color: context.accentColor,
-                                shape: BoxShape.circle,
-                              ),
-                            ),
-                          ),
-                        ),
-                      );
-                    }),
-                  );
-                },
-              ),
-            SizedBox(
-              width: 0,
-              height: 0,
-              child: TextField(
-                controller: _textController,
-                focusNode: _focusNode,
-                enabled: widget.enabled,
-                keyboardType: TextInputType.number,
-                obscureText: true,
-                maxLength: _pinLength,
-                autofillHints: widget.autofillEnabled
-                    ? const [AutofillHints.password]
-                    : null,
-                inputFormatters: [
-                  FilteringTextInputFormatter.digitsOnly,
-                  LengthLimitingTextInputFormatter(_pinLength),
+                  if (widget.loadingLabel != null) ...[
+                    const SizedBox(width: 12),
+                    Text(
+                      widget.loadingLabel!,
+                      style: TextStyle(
+                        fontFamily: 'GoogleSansFlex',
+                        fontSize: 15,
+                        fontWeight: FontWeight.w500,
+                        color: context.textSecondary,
+                      ),
+                    ),
+                  ],
                 ],
-                decoration: const InputDecoration(
-                  border: InputBorder.none,
-                  counterText: '',
-                ),
-                onChanged: _handlePinChanged,
               ),
             ),
-          ],
+          )
+        else
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: _textController,
+            builder: (context, value, _) {
+              return PinIndicatorRow(
+                filledCount: value.text.length,
+                length: _pinLength,
+                errorMessage: widget.errorMessage,
+              );
+            },
+          ),
+        if (widget.showKeypad && !widget.isLoading) ...[
+          const SizedBox(height: 16),
+          PinKeypad(
+            enabled: widget.enabled && !widget.isLoading,
+            hapticsEnabled: widget.hapticsEnabled,
+            onDigit: _handleDigit,
+            onBackspace: _handleBackspace,
+          ),
+        ],
+        Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: 0,
+            height: 0,
+            child: TextField(
+              controller: _textController,
+              focusNode: _focusNode,
+              enabled: widget.enabled,
+              keyboardType: TextInputType.number,
+              obscureText: true,
+              maxLength: _pinLength,
+              autofillHints: widget.autofillEnabled
+                  ? const [AutofillHints.password]
+                  : null,
+              inputFormatters: [
+                FilteringTextInputFormatter.digitsOnly,
+                LengthLimitingTextInputFormatter(_pinLength),
+              ],
+              decoration: const InputDecoration(
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                disabledBorder: InputBorder.none,
+                errorBorder: InputBorder.none,
+                focusedErrorBorder: InputBorder.none,
+                filled: false,
+                isCollapsed: true,
+                contentPadding: EdgeInsets.zero,
+                counterText: '',
+              ),
+              onChanged: _handlePinChanged,
+            ),
+          ),
         ),
-      ),
+      ],
+    );
+
+    final body = widget.showCard
+        ? Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: context.surfaceColor,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: context.borderColor),
+            ),
+            child: content,
+          )
+        : content;
+
+    if (!widget.focusOnTap) return body;
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: widget.enabled
+          ? () => FocusScope.of(context).requestFocus(_focusNode)
+          : null,
+      child: body,
     );
   }
 

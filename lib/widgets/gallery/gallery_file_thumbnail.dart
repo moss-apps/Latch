@@ -76,11 +76,6 @@ class _LoadingPlaceholder extends StatelessWidget {
   const _LoadingPlaceholder();
 
   @override
-  Widget build(BuildContext context) => Container(
-      color: Colors.grey.shade200,
-      child: const Center(
-          child: SizedBox(
-              width: 20,
-              height: 20,
-              child: CircularProgressIndicator(strokeWidth: 2))));
+  Widget build(BuildContext context) =>
+      ColoredBox(color: context.backgroundSecondary);
 }

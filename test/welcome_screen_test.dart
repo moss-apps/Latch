@@ -33,7 +33,7 @@ void main() {
     expect(find.text('Welcome to Latch'), findsOneWidget);
     expect(find.text('PIN'), findsOneWidget);
     expect(find.text('Password'), findsOneWidget);
-    expect(find.text('Biometrics'), findsOneWidget);
+    expect(find.text('Biometrics'), findsNothing);
     expect(find.byType(AnimatedLatchLogo), findsOneWidget);
 
     await pumpScreen(tester, brightness: Brightness.dark);

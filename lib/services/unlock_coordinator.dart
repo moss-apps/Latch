@@ -5,6 +5,7 @@ import '../models/unlock_result.dart';
 import 'auth_service.dart';
 import 'decoy_service.dart';
 import 'encryption_service.dart';
+import 'performance_marks.dart';
 import 'session_service.dart';
 
 /// Coordinates the complete unlock transaction across authentication, decoy,
@@ -35,6 +36,15 @@ class UnlockCoordinator {
 
   Future<UnlockSecurityState> refreshSecurityState() =>
       _auth.getUnlockSecurityState();
+
+  Future<String> getBiometricDisplayName() async {
+    try {
+      final biometrics = await _auth.getAvailableBiometrics();
+      return _auth.getBiometricDisplayName(biometrics);
+    } catch (_) {
+      return 'Biometric';
+    }
+  }
 
   Future<void> get readyToAuthenticate => _session.readyToAuthenticate;
 
@@ -93,9 +103,17 @@ class UnlockCoordinator {
     String credential,
     UnlockMethod method,
   ) async {
+    final stageWatch = PerformanceMarks.enabled ? (Stopwatch()..start()) : null;
+    void markStage(String stage) {
+      if (stageWatch == null) return;
+      PerformanceMarks.unlockStage(stage, stageWatch.elapsedMilliseconds);
+      stageWatch.reset();
+    }
+
     if (!await _waitForCleanup()) {
       return UnlockResult(status: UnlockStatus.internalError, method: method);
     }
+    markStage('cleanup');
 
     final sessionGeneration = _session.generation;
     final cacheGeneration = _encryption.cacheGeneration;
@@ -106,6 +124,7 @@ class UnlockCoordinator {
     } catch (_) {
       return UnlockResult(status: UnlockStatus.internalError, method: method);
     }
+    markStage('snapshot');
 
     if (snapshot.state.isLockedOut) {
       return UnlockResult(
@@ -124,6 +143,7 @@ class UnlockCoordinator {
     } catch (_) {
       return UnlockResult(status: UnlockStatus.internalError, method: method);
     }
+    markStage('decoy');
 
     if (decoyCheck.isDecoy) {
       var decoyKeyUnlocked = false;
@@ -133,17 +153,33 @@ class UnlockCoordinator {
       } catch (e) {
         debugPrint('Decoy key unlock failed: $e');
       }
+      markStage('master_key');
 
       if (decoyKeyUnlocked) {
-        return _commitUnlock(
+        final result = await _commitUnlock(
           isDecoy: true,
           method: method,
           sessionGeneration: sessionGeneration,
           cacheGeneration: cacheGeneration,
         );
+        markStage('commit');
+        return result;
       }
       // Preserve the existing behavior: a decoy credential whose key cannot
       // be unwrapped falls through to the normal verification path.
+    }
+
+    // A wrapped key only unwraps with the right credential, so its Argon2id
+    // derivation can overlap credential verification. This removes the
+    // sequential PBKDF2 + Argon2id sum from the unlock path without weakening
+    // either check. Legacy/plaintext keys must only be wrapped after verify.
+    Future<Object?>? wrappedKeyUnlock;
+    try {
+      if (await _encryption.isMasterKeyWrapped()) {
+        wrappedKeyUnlock = _tryUnlockMasterKey(credential);
+      }
+    } catch (_) {
+      return UnlockResult(status: UnlockStatus.internalError, method: method);
     }
 
     CredentialVerificationOutcome outcome;
@@ -154,27 +190,53 @@ class UnlockCoordinator {
     } catch (_) {
       outcome = CredentialVerificationOutcome.error;
     }
+    markStage('verify');
 
-    if (outcome == CredentialVerificationOutcome.error) {
-      return UnlockResult(status: UnlockStatus.internalError, method: method);
-    }
-    if (outcome == CredentialVerificationOutcome.invalid) {
+    if (outcome != CredentialVerificationOutcome.matched) {
+      if (wrappedKeyUnlock != null) {
+        await wrappedKeyUnlock;
+        _encryption.discardCachedMasterKey();
+      }
+      if (outcome == CredentialVerificationOutcome.error) {
+        return UnlockResult(status: UnlockStatus.internalError, method: method);
+      }
       return _recordFailure(snapshot, method);
     }
 
-    try {
-      await _encryption.unlockMasterKey(credential);
-    } catch (e) {
-      debugPrint('Master key unlock failed: $e');
+    Object? masterKeyError;
+    if (wrappedKeyUnlock != null) {
+      masterKeyError = await wrappedKeyUnlock;
+      markStage('master_key');
+    } else {
+      try {
+        await _encryption.unlockMasterKey(credential);
+      } catch (e) {
+        masterKeyError = e;
+      }
+      markStage('master_key');
+    }
+    if (masterKeyError != null) {
+      debugPrint('Master key unlock failed: $masterKeyError');
       return UnlockResult(status: UnlockStatus.internalError, method: method);
     }
 
-    return _commitUnlock(
+    final result = await _commitUnlock(
       isDecoy: false,
       method: method,
       sessionGeneration: sessionGeneration,
       cacheGeneration: cacheGeneration,
     );
+    markStage('commit');
+    return result;
+  }
+
+  Future<Object?> _tryUnlockMasterKey(String credential) async {
+    try {
+      await _encryption.unlockMasterKey(credential);
+      return null;
+    } catch (e) {
+      return e;
+    }
   }
 
   Future<UnlockResult> _unlockWithBiometric() async {

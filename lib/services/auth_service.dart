@@ -154,12 +154,14 @@ class AuthService {
       getUnlockSecurityState(),
       getBackupAuthMethod(),
       isUnlockAutofillEnabled(),
+      isBiometricEnabled(),
     ]);
     return UnlockConfiguration(
       authMethod: values[0] as String?,
       securityState: values[1] as UnlockSecurityState,
       backupAuthMethod: values[2] as String?,
       autofillEnabled: values[3] as bool,
+      biometricEnabled: values[4] as bool,
     );
   }
 
@@ -317,12 +319,36 @@ class AuthService {
   }
 
   Future<bool> isBiometricAvailable() async {
+    return (await getBiometricAvailability()).isAvailable;
+  }
+
+  /// Distinguish supported hardware with nothing enrolled from unsupported
+  /// hardware so setup can explain the state and offer device settings.
+  Future<BiometricAvailability> getBiometricAvailability() async {
     try {
-      final isAvailable = await _localAuth.canCheckBiometrics;
       final isDeviceSupported = await _localAuth.isDeviceSupported();
-      return isAvailable && isDeviceSupported;
+      if (!isDeviceSupported) {
+        return const BiometricAvailability(
+          status: BiometricAvailabilityStatus.unavailable,
+        );
+      }
+
+      final types = await getAvailableBiometrics();
+      if (types.isNotEmpty) {
+        return BiometricAvailability(
+          status: BiometricAvailabilityStatus.available,
+          types: types,
+        );
+      }
+      // The device supports biometric hardware but has nothing enrolled (or
+      // cannot check until enrollment is completed in device settings).
+      return const BiometricAvailability(
+        status: BiometricAvailabilityStatus.notEnrolled,
+      );
     } catch (e) {
-      return false;
+      return const BiometricAvailability(
+        status: BiometricAvailabilityStatus.unavailable,
+      );
     }
   }
 
@@ -402,17 +428,35 @@ class AuthService {
         );
       }
 
+      return await _authenticateBiometricPrompt(
+        reason: reason,
+        androidTitle: 'Biometric authentication required',
+        cancelButton: 'No thanks',
+      );
+    } catch (e) {
+      return const BiometricAuthenticationResult(
+        status: BiometricAuthenticationStatus.unavailable,
+      );
+    }
+  }
+
+  Future<BiometricAuthenticationResult> _authenticateBiometricPrompt({
+    required String reason,
+    required String androidTitle,
+    required String cancelButton,
+  }) async {
+    try {
       final isAuthenticated =
           await AutoKillService.runSafe(() => _localAuth.authenticate(
                 localizedReason: reason,
                 biometricOnly: true,
                 authMessages: [
-                  const AndroidAuthMessages(
-                    signInTitle: 'Biometric authentication required',
-                    cancelButton: 'No thanks',
+                  AndroidAuthMessages(
+                    signInTitle: androidTitle,
+                    cancelButton: cancelButton,
                   ),
-                  const IOSAuthMessages(
-                    cancelButton: 'No thanks',
+                  IOSAuthMessages(
+                    cancelButton: cancelButton,
                   ),
                 ],
               ));
@@ -447,116 +491,137 @@ class AuthService {
     }
   }
 
-  /// Setup biometric authentication (should be called after password is set)
+  /// Setup legacy biometric-only authentication (kept for existing vaults).
   Future<bool> setupBiometricAuthentication() async {
     try {
-      debugPrint('[AuthService] Checking biometric availability...');
-      final isAvailable = await isBiometricAvailable();
-      debugPrint('[AuthService] Biometric available: $isAvailable');
-
-      if (!isAvailable) {
+      final availability = await getBiometricAvailability();
+      if (!availability.isAvailable) {
         debugPrint('[AuthService] Biometric not available');
         return false;
       }
 
-      debugPrint('[AuthService] Getting available biometrics...');
-      final biometrics = await getAvailableBiometrics();
-      debugPrint('[AuthService] Available biometrics: $biometrics');
-
-      if (biometrics.isEmpty) {
-        debugPrint('[AuthService] No biometrics enrolled');
+      final result = await _authenticateBiometricPrompt(
+        reason: 'Set up biometric authentication',
+        androidTitle: 'Set up biometric authentication',
+        cancelButton: 'Cancel setup',
+      );
+      if (!result.isSuccess) {
+        debugPrint('[AuthService] Authentication failed or cancelled');
         return false;
       }
 
-      debugPrint('[AuthService] Requesting biometric authentication...');
-      final isAuthenticated =
-          await AutoKillService.runSafe(() => _localAuth.authenticate(
-                localizedReason: 'Set up biometric authentication',
-                biometricOnly: true,
-                authMessages: [
-                  const AndroidAuthMessages(
-                    signInTitle: 'Set up biometric authentication',
-                    cancelButton: 'Cancel setup',
-                  ),
-                  const IOSAuthMessages(
-                    cancelButton: 'Cancel setup',
-                  ),
-                ],
-              ));
+      await setBiometricEnabled(true);
 
-      debugPrint('[AuthService] Authentication result: $isAuthenticated');
-
-      if (isAuthenticated) {
-        debugPrint('[AuthService] Saving biometric settings...');
-        await setBiometricEnabled(true);
-
-        // Store current credentials as backup before switching to biometric
-        final currentMethod = await getAuthMethod();
-        if (currentMethod == 'password') {
-          final currentPassword = await _storage.read(key: _passwordHashKey);
-          final currentPasswordSalt =
-              await _storage.read(key: _passwordSaltKey);
-          final currentPasswordIterations =
-              await _storage.read(key: _passwordIterationsKey);
-          if (currentPassword != null) {
-            await _storage.write(
-                key: _backupPasswordHashKey, value: currentPassword);
-          }
-          if (currentPasswordSalt != null) {
-            await _storage.write(
-                key: _backupPasswordSaltKey, value: currentPasswordSalt);
-          }
-          if (currentPasswordIterations != null) {
-            await _storage.write(
-                key: _backupPasswordIterationsKey,
-                value: currentPasswordIterations);
-          }
-        } else if (currentMethod == 'pin') {
-          final currentPin = await _storage.read(key: _pinHashKey);
-          final currentPinSalt = await _storage.read(key: _pinSaltKey);
-          final currentPinIterations =
-              await _storage.read(key: _pinIterationsKey);
-          if (currentPin != null) {
-            await _storage.write(key: _backupPinHashKey, value: currentPin);
-          }
-          if (currentPinSalt != null) {
-            await _storage.write(key: _backupPinSaltKey, value: currentPinSalt);
-          }
-          if (currentPinIterations != null) {
-            await _storage.write(
-                key: _backupPinIterationsKey, value: currentPinIterations);
-          }
+      // Store current credentials as backup before switching to biometric.
+      final currentMethod = await getAuthMethod();
+      if (currentMethod == 'password') {
+        final currentPassword = await _storage.read(key: _passwordHashKey);
+        final currentPasswordSalt = await _storage.read(key: _passwordSaltKey);
+        final currentPasswordIterations =
+            await _storage.read(key: _passwordIterationsKey);
+        if (currentPassword != null) {
+          await _storage.write(
+              key: _backupPasswordHashKey, value: currentPassword);
         }
-
-        await _storage.write(key: _firstTimeKey, value: 'false');
-        await _storage.write(key: _authMethodKey, value: 'biometric');
-        await EncryptionService.instance.setupBiometricKwk();
-        debugPrint('[AuthService] Biometric setup complete');
-        return true;
+        if (currentPasswordSalt != null) {
+          await _storage.write(
+              key: _backupPasswordSaltKey, value: currentPasswordSalt);
+        }
+        if (currentPasswordIterations != null) {
+          await _storage.write(
+              key: _backupPasswordIterationsKey,
+              value: currentPasswordIterations);
+        }
+      } else if (currentMethod == 'pin') {
+        final currentPin = await _storage.read(key: _pinHashKey);
+        final currentPinSalt = await _storage.read(key: _pinSaltKey);
+        final currentPinIterations =
+            await _storage.read(key: _pinIterationsKey);
+        if (currentPin != null) {
+          await _storage.write(key: _backupPinHashKey, value: currentPin);
+        }
+        if (currentPinSalt != null) {
+          await _storage.write(key: _backupPinSaltKey, value: currentPinSalt);
+        }
+        if (currentPinIterations != null) {
+          await _storage.write(
+              key: _backupPinIterationsKey, value: currentPinIterations);
+        }
       }
 
-      debugPrint('[AuthService] Authentication failed or cancelled');
-      return false;
-    } on PlatformException catch (e) {
-      debugPrint('[AuthService] PlatformException: ${e.code} - ${e.message}');
-      // Handle specific biometric errors
-      if (e.code == 'NotAvailable') {
-        debugPrint('[AuthService] Biometric not available on device');
-        return false;
-      } else if (e.code == 'NotEnrolled') {
-        debugPrint('[AuthService] No biometric enrolled');
-        return false;
-      } else if (e.code == 'LockedOut' || e.code == 'PermanentlyLockedOut') {
-        debugPrint('[AuthService] Biometric locked out');
-        return false;
-      } else if (e.code == 'UserCanceled' || e.code == 'Canceled') {
-        debugPrint('[AuthService] User cancelled authentication');
-        return false;
-      }
-      debugPrint('[AuthService] Unknown platform exception: ${e.code}');
-      return false;
+      await _storage.write(key: _firstTimeKey, value: 'false');
+      await _storage.write(key: _authMethodKey, value: 'biometric');
+      await EncryptionService.instance.setupBiometricKwk();
+      debugPrint('[AuthService] Biometric setup complete');
+      return true;
     } catch (e) {
-      debugPrint('[AuthService] Unknown error: $e');
+      debugPrint('[AuthService] Biometric setup failed');
+      return false;
+    }
+  }
+
+  /// Authenticate and enable biometric quick unlock without changing the
+  /// primary PIN/password credential. Returns detailed cancel/failure state so
+  /// setup can explain what happened and keep the fallback credential.
+  Future<BiometricAuthenticationResult> enableBiometricQuickUnlock() async {
+    try {
+      final availability = await getBiometricAvailability();
+      if (!availability.isAvailable) {
+        return const BiometricAuthenticationResult(
+          status: BiometricAuthenticationStatus.unavailable,
+        );
+      }
+
+      final currentMethod = await getAuthMethod();
+      if (currentMethod != 'pin' && currentMethod != 'password') {
+        return const BiometricAuthenticationResult(
+          status: BiometricAuthenticationStatus.unavailable,
+        );
+      }
+
+      final result = await _authenticateBiometricPrompt(
+        reason: 'Enable biometric quick unlock',
+        androidTitle: 'Enable biometric quick unlock',
+        cancelButton: 'Cancel',
+      );
+      if (!result.isSuccess) return result;
+
+      final flagWritten = await setBiometricEnabled(true);
+      if (!flagWritten) {
+        return const BiometricAuthenticationResult(
+          status: BiometricAuthenticationStatus.failed,
+        );
+      }
+
+      try {
+        await EncryptionService.instance.setupBiometricKwk();
+      } catch (e) {
+        await setBiometricEnabled(false);
+        await EncryptionService.instance.removeBiometricKwk();
+        return const BiometricAuthenticationResult(
+          status: BiometricAuthenticationStatus.failed,
+        );
+      }
+
+      return const BiometricAuthenticationResult(
+        status: BiometricAuthenticationStatus.success,
+      );
+    } catch (e) {
+      return const BiometricAuthenticationResult(
+        status: BiometricAuthenticationStatus.unavailable,
+      );
+    }
+  }
+
+  /// Turn off biometric quick unlock while keeping the primary credential.
+  Future<bool> disableBiometricQuickUnlock() async {
+    try {
+      final currentMethod = await getAuthMethod();
+      if (currentMethod == 'biometric') return false;
+      final cleared = await setBiometricEnabled(false);
+      await EncryptionService.instance.removeBiometricKwk();
+      return cleared;
+    } catch (e) {
       return false;
     }
   }
@@ -586,6 +651,28 @@ class AuthService {
     return method != null;
   }
 
+  /// Apply a new password after the current credential was verified in the
+  /// change/switch UI. Preserves a working fingerprint quick-unlock setup.
+  Future<bool> setPasswordAfterVerification(String newPassword) async {
+    try {
+      if (newPassword.length < minPasswordLength) return false;
+      return await _applyNewCredential(credential: newPassword, isPin: false);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /// Apply a new PIN after the current credential was verified in the
+  /// change/switch UI. Preserves a working fingerprint quick-unlock setup.
+  Future<bool> setPINAfterVerification(String newPIN) async {
+    try {
+      if (!_isValidPIN(newPIN)) return false;
+      return await _applyNewCredential(credential: newPIN, isPin: true);
+    } catch (e) {
+      return false;
+    }
+  }
+
   /// Change the user's password (requires current password verification)
   Future<bool> changePassword(
       String currentPassword, String newPassword) async {
@@ -596,16 +683,10 @@ class AuthService {
 
       final isVerified = await verifyPassword(currentPassword);
       if (!isVerified) return false;
-
-      await _createHashedCredential(newPassword, _passwordSaltKey,
-          _passwordHashKey, _passwordIterationsKey);
-      await _storage.write(key: _authMethodKey, value: 'password');
-      await _storage.write(key: _biometricsEnabledKey, value: 'false');
-      await _clearBackupCredentials();
-      await EncryptionService.instance.reWrapKey(newPassword);
-      await EncryptionService.instance.removeBiometricKwk();
-
-      return true;
+      return await _applyNewCredential(
+        credential: newPassword,
+        isPin: false,
+      );
     } catch (e) {
       return false;
     }
@@ -614,22 +695,11 @@ class AuthService {
   /// Change the user's PIN (requires current PIN verification)
   Future<bool> changePIN(String currentPIN, String newPIN) async {
     try {
-      if (currentPIN.isEmpty || newPIN.isEmpty) return false;
-      if (newPIN.length != 6) return false;
-      if (!RegExp(r'^[0-9]{6}$').hasMatch(newPIN)) return false;
+      if (currentPIN.isEmpty || !_isValidPIN(newPIN)) return false;
 
       final isVerified = await verifyPIN(currentPIN);
       if (!isVerified) return false;
-
-      await _createHashedCredential(
-          newPIN, _pinSaltKey, _pinHashKey, _pinIterationsKey);
-      await _storage.write(key: _authMethodKey, value: 'pin');
-      await _storage.write(key: _biometricsEnabledKey, value: 'false');
-      await _clearBackupCredentials();
-      await EncryptionService.instance.reWrapKey(newPIN);
-      await EncryptionService.instance.removeBiometricKwk();
-
-      return true;
+      return await _applyNewCredential(credential: newPIN, isPin: true);
     } catch (e) {
       return false;
     }
@@ -645,16 +715,10 @@ class AuthService {
 
       final isVerified = await verifyPIN(currentPIN);
       if (!isVerified) return false;
-
-      await _createHashedCredential(newPassword, _passwordSaltKey,
-          _passwordHashKey, _passwordIterationsKey);
-      await _storage.write(key: _authMethodKey, value: 'password');
-      await _storage.write(key: _biometricsEnabledKey, value: 'false');
-      await _clearBackupCredentials();
-      await EncryptionService.instance.reWrapKey(newPassword);
-      await EncryptionService.instance.removeBiometricKwk();
-
-      return true;
+      return await _applyNewCredential(
+        credential: newPassword,
+        isPin: false,
+      );
     } catch (e) {
       return false;
     }
@@ -664,25 +728,57 @@ class AuthService {
   Future<bool> switchFromPasswordToPIN(
       String currentPassword, String newPIN) async {
     try {
-      if (currentPassword.isEmpty || newPIN.isEmpty) return false;
-      if (newPIN.length != 6) return false;
-      if (!RegExp(r'^[0-9]{6}$').hasMatch(newPIN)) return false;
+      if (currentPassword.isEmpty || !_isValidPIN(newPIN)) return false;
 
       final isVerified = await verifyPassword(currentPassword);
       if (!isVerified) return false;
-
-      await _createHashedCredential(
-          newPIN, _pinSaltKey, _pinHashKey, _pinIterationsKey);
-      await _storage.write(key: _authMethodKey, value: 'pin');
-      await _storage.write(key: _biometricsEnabledKey, value: 'false');
-      await _clearBackupCredentials();
-      await EncryptionService.instance.reWrapKey(newPIN);
-      await EncryptionService.instance.removeBiometricKwk();
-
-      return true;
+      return await _applyNewCredential(credential: newPIN, isPin: true);
     } catch (e) {
       return false;
     }
+  }
+
+  bool _isValidPIN(String pin) {
+    return pin.length == 6 && RegExp(r'^[0-9]{6}$').hasMatch(pin);
+  }
+
+  Future<bool> _applyNewCredential({
+    required String credential,
+    required bool isPin,
+  }) async {
+    final keepBiometric = await isBiometricEnabled() &&
+        await EncryptionService.instance.hasBiometricKwk();
+    // Re-wrap first so a missing cached master key fails before any auth
+    // hashes, method, or backup credentials are changed.
+    await EncryptionService.instance.reWrapKey(credential);
+    if (isPin) {
+      await _createHashedCredential(
+          credential, _pinSaltKey, _pinHashKey, _pinIterationsKey);
+      // A vault has one primary credential; remove any stale password hashes
+      // from a previous method so they cannot be used as a hidden fallback.
+      await _storage.delete(key: _passwordHashKey);
+      await _storage.delete(key: _passwordSaltKey);
+      await _storage.delete(key: _passwordIterationsKey);
+    } else {
+      await _createHashedCredential(credential, _passwordSaltKey,
+          _passwordHashKey, _passwordIterationsKey);
+      await _storage.delete(key: _pinHashKey);
+      await _storage.delete(key: _pinSaltKey);
+      await _storage.delete(key: _pinIterationsKey);
+    }
+    await _storage.write(key: _firstTimeKey, value: 'false');
+    await _storage.write(
+        key: _authMethodKey, value: isPin ? 'pin' : 'password');
+    await _storage.write(
+      key: _biometricsEnabledKey,
+      value: keepBiometric.toString(),
+    );
+    await _clearBackupCredentials();
+    await EncryptionService.instance.setPendingCredential(credential);
+    if (!keepBiometric) {
+      await EncryptionService.instance.removeBiometricKwk();
+    }
+    return true;
   }
 
   /// Reset all authentication data: credential hashes/salts, backup
@@ -1026,15 +1122,20 @@ class AuthService {
     );
   }
 
-  /// Get biometric type display name
+  /// Get a display name listing the enrolled biometric types.
   String getBiometricDisplayName(List<BiometricType> biometrics) {
+    final labels = <String>[];
     if (biometrics.contains(BiometricType.fingerprint)) {
-      return 'Fingerprint';
-    } else if (biometrics.contains(BiometricType.face)) {
-      return 'Face ID';
-    } else if (biometrics.contains(BiometricType.iris)) {
-      return 'Iris';
-    } else if (biometrics.contains(BiometricType.strong) ||
+      labels.add('Fingerprint');
+    }
+    if (biometrics.contains(BiometricType.face)) {
+      labels.add('Face ID');
+    }
+    if (biometrics.contains(BiometricType.iris)) {
+      labels.add('Iris');
+    }
+    if (labels.isNotEmpty) return labels.join(' or ');
+    if (biometrics.contains(BiometricType.strong) ||
         biometrics.contains(BiometricType.weak)) {
       return 'Biometric';
     }
@@ -1055,7 +1156,7 @@ enum PasswordStrength {
   String get label {
     switch (this) {
       case PasswordStrength.tooShort:
-        return 'Use at least $AuthService.minPasswordLength characters';
+        return 'Use at least ${AuthService.minPasswordLength} characters';
       case PasswordStrength.weak:
         return 'Weak — add length or a mix of letters, numbers, symbols';
       case PasswordStrength.acceptable:
