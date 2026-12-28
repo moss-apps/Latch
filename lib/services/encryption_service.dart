@@ -312,9 +312,24 @@ class EncryptionService {
     if (_cachedMasterKey == null) {
       final version = await _storage.read(key: _keyVersionKey);
       if (version == null) {
-        _cachedMasterKey = KeyDerivation.randomBytes(_keySize);
-        await _storage.write(
-            key: _masterKeyKey, value: base64Encode(_cachedMasterKey!));
+        if (_pendingCredential != null) {
+          // New onboarding credential: create the master key and wrap it with
+          // the user's PIN/password so the primary credential remains a valid
+          // fallback after biometric quick unlock is enabled.
+          _cachedMasterKey = KeyDerivation.randomBytes(_keySize);
+          await _wrapAndStoreKey(
+            _cachedMasterKey!,
+            _pendingCredential!,
+            isDecoy: false,
+          );
+          await _storage.write(key: _keyVersionKey, value: '1');
+          _pendingCredential = null;
+        } else {
+          // Legacy biometric-only onboarding without a primary credential.
+          _cachedMasterKey = KeyDerivation.randomBytes(_keySize);
+          await _storage.write(
+              key: _masterKeyKey, value: base64Encode(_cachedMasterKey!));
+        }
       } else {
         throw StateError(
             'Master key not unlocked. Call unlockMasterKey first.');

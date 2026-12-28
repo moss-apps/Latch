@@ -37,6 +37,15 @@ class UnlockCoordinator {
   Future<UnlockSecurityState> refreshSecurityState() =>
       _auth.getUnlockSecurityState();
 
+  Future<String> getBiometricDisplayName() async {
+    try {
+      final biometrics = await _auth.getAvailableBiometrics();
+      return _auth.getBiometricDisplayName(biometrics);
+    } catch (_) {
+      return 'Biometric';
+    }
+  }
+
   Future<void> get readyToAuthenticate => _session.readyToAuthenticate;
 
   bool get hasAuthenticated => _session.hasAuthenticated;
