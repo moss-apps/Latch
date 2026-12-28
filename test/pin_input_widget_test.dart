@@ -15,11 +15,15 @@ class _FakeCoordinator extends UnlockCoordinator {
   _FakeCoordinator(this.config);
 
   UnlockConfiguration config;
+  String biometricDisplayName = 'Fingerprint';
   Future<UnlockConfiguration> Function()? onLoad;
   Future<UnlockResult> Function(String)? onPin;
   Future<UnlockResult> Function(String)? onPassword;
   Future<UnlockResult> Function()? onBiometric;
   Future<UnlockSecurityState> Function()? onRefresh;
+
+  @override
+  Future<String> getBiometricDisplayName() async => biometricDisplayName;
 
   int loadCalls = 0;
   int refreshCalls = 0;
@@ -77,6 +81,7 @@ UnlockConfiguration _config({
   String? authMethod = 'pin',
   String? backupAuthMethod,
   bool autofill = false,
+  bool biometricEnabled = false,
   UnlockSecurityState securityState = const UnlockSecurityState(),
 }) {
   return UnlockConfiguration(
@@ -84,6 +89,7 @@ UnlockConfiguration _config({
     securityState: securityState,
     backupAuthMethod: backupAuthMethod,
     autofillEnabled: autofill,
+    biometricEnabled: biometricEnabled,
   );
 }
 
@@ -379,5 +385,95 @@ void main() {
       find.text('Biometric authentication was cancelled.'),
       findsOneWidget,
     );
+  });
+
+  testWidgets(
+      'PIN quick unlock shows fingerprint button alongside PIN fallback',
+      (tester) async {
+    final coordinator = _FakeCoordinator(_config(biometricEnabled: true));
+    coordinator.biometricDisplayName = 'Fingerprint';
+    coordinator.onBiometric = () async => const UnlockResult(
+          status: UnlockStatus.biometricCanceled,
+          method: UnlockMethod.biometric,
+        );
+
+    await _pumpUnlock(tester, coordinator);
+    await tester.pump();
+
+    expect(find.byKey(const ValueKey('quick_biometric_unlock_button')),
+        findsOneWidget);
+    expect(find.text('Use fingerprint'), findsOneWidget);
+    expect(find.text('Enter your PIN to unlock'), findsOneWidget);
+    expect(find.byType(PinInputWidget), findsOneWidget);
+
+    await tester
+        .tap(find.byKey(const ValueKey('quick_biometric_unlock_button')));
+    await tester.pump();
+    expect(coordinator.biometricCalls, 1);
+    expect(
+      find.text('Biometric authentication was cancelled.'),
+      findsOneWidget,
+    );
+    expect(find.byType(PinInputWidget), findsOneWidget);
+
+    // Primary PIN fallback still works after a biometric cancellation.
+    await tester.enterText(find.byType(TextField), '123456');
+    await tester.pump();
+    expect(coordinator.pinCalls, 1);
+  });
+
+  testWidgets(
+      'password quick unlock labels biometric type and keeps password fallback',
+      (tester) async {
+    final coordinator = _FakeCoordinator(
+      _config(authMethod: 'password', biometricEnabled: true),
+    );
+    coordinator.biometricDisplayName = 'Face ID';
+    coordinator.onBiometric = () async => const UnlockResult(
+          status: UnlockStatus.biometricUnavailable,
+          method: UnlockMethod.biometric,
+        );
+
+    await _pumpUnlock(tester, coordinator);
+    await tester.pump();
+
+    expect(find.text('Use Face ID'), findsOneWidget);
+    expect(find.text('Enter your password to unlock'), findsOneWidget);
+
+    await tester
+        .tap(find.byKey(const ValueKey('quick_biometric_unlock_button')));
+    await tester.pump();
+    expect(coordinator.biometricCalls, 1);
+    expect(
+      find.text('Biometric authentication is currently unavailable.'),
+      findsOneWidget,
+    );
+
+    await tester.enterText(find.byType(TextField), 'secret-password');
+    await tester.tap(find.widgetWithText(FilledButton, 'Unlock'));
+    await tester.pump();
+    expect(coordinator.passwordCalls, 1);
+  });
+
+  testWidgets(
+      'quick unlock biometric key failure steers to credential fallback',
+      (tester) async {
+    final coordinator = _FakeCoordinator(_config(biometricEnabled: true));
+    coordinator.onBiometric = () async => const UnlockResult(
+          status: UnlockStatus.biometricKeyError,
+          method: UnlockMethod.biometric,
+        );
+
+    await _pumpUnlock(tester, coordinator);
+    await tester.pump();
+
+    await tester
+        .tap(find.byKey(const ValueKey('quick_biometric_unlock_button')));
+    await tester.pump();
+    expect(
+      find.text('Unable to unlock vault. Please use your PIN or password.'),
+      findsOneWidget,
+    );
+    expect(find.byType(PinInputWidget), findsOneWidget);
   });
 }

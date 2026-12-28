@@ -1,13 +1,31 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:local_auth/local_auth.dart';
 import 'package:locker/models/vault_settings.dart';
 import 'package:locker/services/auth_service.dart';
 import 'package:locker/services/decoy_service.dart';
 import 'package:locker/services/encryption_service.dart';
 
 import 'support/auth_test_support.dart';
+
+class _TypesLocalAuthentication extends FakeLocalAuthentication {
+  _TypesLocalAuthentication(this.types, {this.supported = true});
+
+  final List<BiometricType> types;
+  final bool supported;
+
+  @override
+  Future<bool> get canCheckBiometrics async => supported && types.isNotEmpty;
+
+  @override
+  Future<bool> isDeviceSupported() async => supported;
+
+  @override
+  Future<List<BiometricType>> getAvailableBiometrics() async => types;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -187,5 +205,186 @@ void main() {
     expect(expired.isLockedOut, false);
     expect(expired.failedAttempts, 0);
     expect(await auth.verifyPIN('123456'), true);
+  });
+
+  test('loadUnlockConfiguration includes biometric quick-unlock state',
+      () async {
+    await auth.createPIN('123456');
+    expect((await auth.loadUnlockConfiguration()).biometricEnabled, false);
+
+    await auth.setBiometricEnabled(true);
+    expect((await auth.loadUnlockConfiguration()).biometricEnabled, true);
+  });
+
+  test(
+      'biometric availability distinguishes enrolled, not enrolled, and unsupported',
+      () async {
+    final both = _TypesLocalAuthentication(
+      const [BiometricType.fingerprint, BiometricType.face],
+    );
+    final bothAuth = AuthService(
+      vaultService: vault,
+      decoyService: DecoyService.test(vaultService: vault),
+      localAuth: both,
+    );
+    final available = await bothAuth.getBiometricAvailability();
+    expect(available.status, BiometricAvailabilityStatus.available);
+    expect(available.types, hasLength(2));
+    expect(await bothAuth.isBiometricAvailable(), true);
+    expect(bothAuth.getBiometricDisplayName(available.types),
+        'Fingerprint or Face ID');
+
+    final noneEnrolled = _TypesLocalAuthentication(const []);
+    final noneAuth = AuthService(
+      vaultService: vault,
+      decoyService: DecoyService.test(vaultService: vault),
+      localAuth: noneEnrolled,
+    );
+    final notEnrolled = await noneAuth.getBiometricAvailability();
+    expect(notEnrolled.status, BiometricAvailabilityStatus.notEnrolled);
+    expect(notEnrolled.isAvailable, false);
+
+    final unsupported = _TypesLocalAuthentication(
+      const [BiometricType.fingerprint],
+      supported: false,
+    );
+    final unsupportedAuth = AuthService(
+      vaultService: vault,
+      decoyService: DecoyService.test(vaultService: vault),
+      localAuth: unsupported,
+    );
+    final unavailable = await unsupportedAuth.getBiometricAvailability();
+    expect(unavailable.status, BiometricAvailabilityStatus.unavailable);
+  });
+
+  test('enabling quick unlock wraps the master key for both PIN and biometric',
+      () async {
+    final localAuth = FakeLocalAuthentication();
+    auth = AuthService(
+      vaultService: vault,
+      decoyService: DecoyService.test(vaultService: vault),
+      localAuth: localAuth,
+    );
+    await auth.createPIN('123456');
+
+    final result = await auth.enableBiometricQuickUnlock();
+
+    expect(result.isSuccess, true);
+    expect(await auth.getAuthMethod(), 'pin');
+    expect(await auth.isBiometricEnabled(), true);
+    expect(storage.values['vault_key_version'], '1');
+    expect(storage.values['vault_master_key_wrapped'], isNotNull);
+    expect(storage.values['vault_biometric_kwk'], isNotNull);
+    expect(storage.values.containsKey('backup_pin_hash'), false);
+
+    await EncryptionService.instance.evictCachedKeys();
+    final biometricKey = List<int>.from(
+      await EncryptionService.instance.unlockMasterKeyWithBiometric(),
+    );
+    expect(biometricKey, hasLength(32));
+
+    await EncryptionService.instance.evictCachedKeys();
+    final pinKey = await EncryptionService.instance.unlockMasterKey('123456');
+    expect(pinKey, biometricKey);
+  });
+
+  test('quick unlock enable reports cancellation and leaves state disabled',
+      () async {
+    final localAuth = FakeLocalAuthentication()
+      ..onAuthenticate = (() async => throw PlatformException(
+            code: 'UserCanceled',
+          ));
+    auth = AuthService(
+      vaultService: vault,
+      decoyService: DecoyService.test(vaultService: vault),
+      localAuth: localAuth,
+    );
+    await auth.createPIN('123456');
+
+    final result = await auth.enableBiometricQuickUnlock();
+
+    expect(result.status, BiometricAuthenticationStatus.canceled);
+    expect(await auth.isBiometricEnabled(), false);
+    expect(storage.values['vault_biometric_kwk'], isNull);
+    expect(await auth.getAuthMethod(), 'pin');
+  });
+
+  test('disabling quick unlock keeps primary login and removes biometric key',
+      () async {
+    await auth.createPIN('123456');
+    expect((await auth.enableBiometricQuickUnlock()).isSuccess, true);
+
+    expect(await auth.disableBiometricQuickUnlock(), true);
+
+    expect(await auth.isBiometricEnabled(), false);
+    expect(storage.values['vault_biometric_kwk'], isNull);
+    expect(storage.values['vault_master_key_wrapped_biometric'], isNull);
+    expect(await auth.getAuthMethod(), 'pin');
+    expect(await auth.verifyPIN('123456'), true);
+  });
+
+  test('switching credential after verification preserves working quick unlock',
+      () async {
+    await auth.createPIN('123456');
+    expect((await auth.enableBiometricQuickUnlock()).isSuccess, true);
+
+    expect(await auth.setPasswordAfterVerification('new password 1'), true);
+
+    expect(await auth.getAuthMethod(), 'password');
+    expect(await auth.isBiometricEnabled(), true);
+    expect(storage.values['vault_biometric_kwk'], isNotNull);
+    expect(storage.values.containsKey('backup_pin_hash'), false);
+    expect(await auth.verifyPassword('new password 1'), true);
+    expect(await auth.verifyPIN('123456'), false);
+
+    await EncryptionService.instance.evictCachedKeys();
+    final biometricKey = List<int>.from(
+      await EncryptionService.instance.unlockMasterKeyWithBiometric(),
+    );
+    expect(biometricKey, hasLength(32));
+    await EncryptionService.instance.evictCachedKeys();
+    expect(
+      await EncryptionService.instance.unlockMasterKey('new password 1'),
+      biometricKey,
+    );
+  });
+
+  test('credential change drops quick unlock when biometric key is missing',
+      () async {
+    await auth.createPIN('123456');
+    expect((await auth.enableBiometricQuickUnlock()).isSuccess, true);
+    storage.values.remove('vault_biometric_kwk');
+
+    expect(await auth.setPINAfterVerification('654321'), true);
+
+    expect(await auth.getAuthMethod(), 'pin');
+    expect(await auth.isBiometricEnabled(), false);
+    expect(storage.values['vault_biometric_kwk'], isNull);
+  });
+
+  test('legacy biometric-only vault can switch to PIN and keep quick unlock',
+      () async {
+    await auth.createPIN('123456');
+    expect(await auth.setupBiometricAuthentication(), true);
+    expect(await auth.getAuthMethod(), 'biometric');
+
+    expect(await auth.setPINAfterVerification('654321'), true);
+
+    expect(await auth.getAuthMethod(), 'pin');
+    expect(await auth.isBiometricEnabled(), true);
+    expect(await auth.getBackupAuthMethod(), isNull);
+    expect(storage.values.containsKey('backup_pin_hash'), false);
+    expect(await auth.verifyPIN('654321'), true);
+
+    await EncryptionService.instance.evictCachedKeys();
+    final biometricKey = List<int>.from(
+      await EncryptionService.instance.unlockMasterKeyWithBiometric(),
+    );
+    expect(biometricKey, hasLength(32));
+    await EncryptionService.instance.evictCachedKeys();
+    expect(
+      await EncryptionService.instance.unlockMasterKey('654321'),
+      biometricKey,
+    );
   });
 }

@@ -41,6 +41,7 @@ void main() {
           expect(tester.takeException(), isNull);
           final scrolls =
               tester.widgetList(find.byType(SingleChildScrollView)).isNotEmpty;
+          expect(find.byType(Scrollbar), findsNothing);
           expect(
               tester.getSemantics(find.bySemanticsLabel('All')),
               matchesSemantics(
