@@ -73,6 +73,13 @@ android {
         }
     }
 
+    externalNativeBuild {
+        cmake {
+            path = "src/main/cpp/CMakeLists.txt"
+            version = "3.22.1"
+        }
+    }
+
     packagingOptions {
         jniLibs {
             // Replaces android:extractNativeLibs="true" from the manifest (removed for AGP 9).
