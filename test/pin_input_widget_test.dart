@@ -9,6 +9,7 @@ import 'package:locker/screens/unlock_screen.dart';
 import 'package:locker/services/unlock_coordinator.dart';
 import 'package:locker/themes/app_theme.dart';
 import 'package:locker/widgets/pin_input_widget.dart';
+import 'package:locker/widgets/security/security_password_field.dart';
 import 'package:locker/widgets/unlock_loading_placeholder.dart';
 
 class _FakeCoordinator extends UnlockCoordinator {
@@ -289,6 +290,11 @@ void main() {
 
     await _pumpUnlock(tester, coordinator);
     expect(find.text('Enter your password to unlock'), findsOneWidget);
+    expect(find.byType(SecurityPasswordField), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('unlock_password_field')),
+      findsOneWidget,
+    );
 
     final field = find.byType(TextField);
     await tester.enterText(field, 'secret-password');
@@ -453,6 +459,92 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Unlock'));
     await tester.pump();
     expect(coordinator.passwordCalls, 1);
+  });
+
+  testWidgets(
+      'biometric-only unlock uses enrolled label, icon, and accessible controls',
+      (tester) async {
+    final semantics = tester.ensureSemantics();
+    final coordinator = _FakeCoordinator(
+      _config(authMethod: 'biometric', backupAuthMethod: 'pin'),
+    );
+    coordinator.biometricDisplayName = 'Face ID';
+    coordinator.onBiometric = () async => const UnlockResult(
+          status: UnlockStatus.biometricCanceled,
+          method: UnlockMethod.biometric,
+        );
+
+    try {
+      await _pumpUnlock(tester, coordinator);
+      await tester.pump();
+
+      expect(find.text('Use Face ID to unlock'), findsOneWidget);
+      expect(find.byIcon(Icons.face_outlined), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('biometric_unlock_button')),
+        findsOneWidget,
+      );
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('Unlock with Face ID')),
+        isSemantics(
+          label: 'Unlock with Face ID',
+          isButton: true,
+          hasEnabledState: true,
+          isEnabled: true,
+          hasTapAction: true,
+        ),
+      );
+      expect(find.text('Use Backup PIN'), findsOneWidget);
+
+      await tester.tap(find.text('Use Backup PIN'));
+      await tester.pump();
+
+      expect(find.byType(PinInputWidget), findsOneWidget);
+      expect(find.text('Enter your 6-digit PIN'), findsNothing);
+      expect(find.text('Enter your backup PIN to unlock'), findsOneWidget);
+      expect(find.text('Use Face ID instead'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Use Face ID instead'));
+      await tester.pump();
+      await tester.tap(find.text('Use Face ID instead'));
+      await tester.pump();
+      expect(find.text('Use Face ID to unlock'), findsOneWidget);
+    } finally {
+      semantics.dispose();
+    }
+  });
+
+  testWidgets('unlock password screen fits a small dark layout with large text',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final coordinator = _FakeCoordinator(
+      _config(authMethod: 'password', biometricEnabled: true),
+    );
+    coordinator.biometricDisplayName = 'Face ID';
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: const TextScaler.linear(2.0),
+          ),
+          child: child!,
+        ),
+        home: UnlockScreen(key: UniqueKey(), coordinator: coordinator),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Enter your password to unlock'), findsOneWidget);
+    expect(find.text('Use Face ID'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('unlock_password_field')),
+      findsOneWidget,
+    );
   });
 
   testWidgets(

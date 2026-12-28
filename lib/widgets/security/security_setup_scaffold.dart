@@ -63,16 +63,19 @@ class SecuritySetupScaffold extends StatelessWidget {
                       const SizedBox(height: 4),
                       Center(child: SecurityHeroIcon(icon: icon)),
                       const SizedBox(height: 22),
-                      Text(
-                        title,
-                        key: const ValueKey('security_setup_title'),
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.headlineSmall?.copyWith(
-                          fontFamily: 'GoogleSansFlex',
-                          fontSize: 26,
-                          fontWeight: FontWeight.w700,
-                          color: context.textPrimary,
-                          height: 1.2,
+                      Semantics(
+                        header: true,
+                        child: Text(
+                          title,
+                          key: const ValueKey('security_setup_title'),
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.headlineSmall?.copyWith(
+                            fontFamily: 'GoogleSansFlex',
+                            fontSize: 26,
+                            fontWeight: FontWeight.w700,
+                            color: context.textPrimary,
+                            height: 1.2,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 8),

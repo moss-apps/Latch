@@ -64,72 +64,77 @@ class _SecurityPasswordFieldState extends State<SecurityPasswordField> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          widget.label,
-          style: TextStyle(
-            fontFamily: 'GoogleSansFlex',
-            fontSize: 14,
-            fontWeight: FontWeight.w500,
-            color: context.textSecondary,
+        ExcludeSemantics(
+          child: Text(
+            widget.label,
+            style: TextStyle(
+              fontFamily: 'GoogleSansFlex',
+              fontSize: 14,
+              fontWeight: FontWeight.w500,
+              color: context.textSecondary,
+            ),
           ),
         ),
         const SizedBox(height: 8),
-        TextField(
-          controller: widget.controller,
-          focusNode: widget.focusNode,
-          enabled: widget.enabled,
-          autofocus: widget.autofocus,
-          obscureText: _obscure,
-          enableSuggestions: false,
-          autocorrect: false,
-          keyboardType: TextInputType.visiblePassword,
-          textInputAction: widget.textInputAction,
-          autofillHints: widget.autofillHints,
-          onChanged: widget.onChanged,
-          onSubmitted: widget.enabled ? widget.onSubmitted : null,
-          style: TextStyle(
-            fontFamily: 'GoogleSansFlex',
-            fontSize: 16,
-            color: context.textPrimary,
-          ),
-          decoration: InputDecoration(
-            hintText: widget.hintText,
-            hintStyle: TextStyle(
+        Semantics(
+          label: widget.label,
+          child: TextField(
+            controller: widget.controller,
+            focusNode: widget.focusNode,
+            enabled: widget.enabled,
+            autofocus: widget.autofocus,
+            obscureText: _obscure,
+            enableSuggestions: false,
+            autocorrect: false,
+            keyboardType: TextInputType.visiblePassword,
+            textInputAction: widget.textInputAction,
+            autofillHints: widget.autofillHints,
+            onChanged: widget.onChanged,
+            onSubmitted: widget.enabled ? widget.onSubmitted : null,
+            style: TextStyle(
               fontFamily: 'GoogleSansFlex',
               fontSize: 16,
-              color: context.textTertiary,
+              color: context.textPrimary,
             ),
-            filled: true,
-            fillColor: context.backgroundSecondary,
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 16,
-              vertical: 16,
-            ),
-            border: border,
-            enabledBorder: border,
-            disabledBorder: border,
-            focusedBorder: focusedBorder,
-            errorBorder: errorBorder,
-            focusedErrorBorder: focusedErrorBorder,
-            errorText: widget.errorText,
-            errorStyle: TextStyle(
-              fontFamily: 'GoogleSansFlex',
-              fontSize: 12.5,
-              color: errorColor,
-            ),
-            suffixIcon: IconButton(
-              key: widget.toggleKey,
-              tooltip: _obscure ? 'Show password' : 'Hide password',
-              icon: Icon(
-                _obscure
-                    ? Icons.visibility_outlined
-                    : Icons.visibility_off_outlined,
-                size: 22,
-                color: context.textSecondary,
+            decoration: InputDecoration(
+              hintText: widget.hintText,
+              hintStyle: TextStyle(
+                fontFamily: 'GoogleSansFlex',
+                fontSize: 16,
+                color: context.textTertiary,
               ),
-              onPressed: widget.enabled
-                  ? () => setState(() => _obscure = !_obscure)
-                  : null,
+              filled: true,
+              fillColor: context.backgroundSecondary,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 16,
+              ),
+              border: border,
+              enabledBorder: border,
+              disabledBorder: border,
+              focusedBorder: focusedBorder,
+              errorBorder: errorBorder,
+              focusedErrorBorder: focusedErrorBorder,
+              errorText: widget.errorText,
+              errorStyle: TextStyle(
+                fontFamily: 'GoogleSansFlex',
+                fontSize: 12.5,
+                color: errorColor,
+              ),
+              suffixIcon: IconButton(
+                key: widget.toggleKey,
+                tooltip: _obscure ? 'Show password' : 'Hide password',
+                icon: Icon(
+                  _obscure
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                  size: 22,
+                  color: context.textSecondary,
+                ),
+                onPressed: widget.enabled
+                    ? () => setState(() => _obscure = !_obscure)
+                    : null,
+              ),
             ),
           ),
         ),

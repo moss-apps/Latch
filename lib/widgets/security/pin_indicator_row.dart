@@ -71,6 +71,8 @@ class _PinIndicatorRowState extends State<PinIndicatorRow>
         return Transform.translate(offset: Offset(offset, 0), child: child);
       },
       child: Semantics(
+        container: true,
+        excludeSemantics: true,
         label: '${widget.filledCount} of ${widget.length} digits entered',
         child: Row(
           children: List.generate(widget.length, (index) {

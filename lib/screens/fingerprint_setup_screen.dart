@@ -296,7 +296,10 @@ class _FingerprintSetupScreenState extends State<FingerprintSetupScreen>
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 28),
             child: Center(
-              child: CircularProgressIndicator(color: context.accentColor),
+              child: CircularProgressIndicator(
+                color: context.accentColor,
+                semanticsLabel: 'Checking biometric availability',
+              ),
             ),
           )
         else ...[

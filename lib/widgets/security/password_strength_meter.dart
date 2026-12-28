@@ -44,8 +44,12 @@ class PasswordStrengthMeter extends StatelessWidget {
       }
     }
 
+    final semanticLabel =
+        password.isEmpty ? 'Password strength' : 'Password strength: $label';
     return Semantics(
-      label: 'Password strength: $label',
+      container: true,
+      excludeSemantics: true,
+      label: semanticLabel,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -99,24 +103,31 @@ class PasswordRequirementRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final successColor =
         context.isDarkMode ? AppColors.darkSuccess : AppColors.success;
-    return Row(
-      children: [
-        Icon(
-          met ? Icons.check_circle : Icons.radio_button_unchecked,
-          size: 18,
-          color: met ? successColor : context.textTertiary,
-        ),
-        const SizedBox(width: 8),
-        Text(
-          label,
-          style: TextStyle(
-            fontFamily: 'GoogleSansFlex',
-            fontSize: 13.5,
-            color: met ? context.textPrimary : context.textSecondary,
-            fontWeight: met ? FontWeight.w500 : FontWeight.w400,
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      label: '$label, ${met ? 'met' : 'not met'}',
+      child: Row(
+        children: [
+          Icon(
+            met ? Icons.check_circle : Icons.radio_button_unchecked,
+            size: 18,
+            color: met ? successColor : context.textTertiary,
           ),
-        ),
-      ],
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              label,
+              style: TextStyle(
+                fontFamily: 'GoogleSansFlex',
+                fontSize: 13.5,
+                color: met ? context.textPrimary : context.textSecondary,
+                fontWeight: met ? FontWeight.w500 : FontWeight.w400,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
