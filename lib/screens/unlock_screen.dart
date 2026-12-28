@@ -5,9 +5,12 @@ import '../themes/app_colors.dart';
 import '../models/unlock_configuration.dart';
 import '../models/unlock_result.dart';
 import '../models/unlock_security.dart';
+import '../services/performance_marks.dart';
 import '../services/unlock_coordinator.dart';
+import '../utils/pbkdf2_isolate.dart';
 import '../widgets/adaptive_logo.dart';
 import '../widgets/pin_input_widget.dart';
+import '../widgets/unlock_loading_placeholder.dart';
 
 // Unlock screen for returning users.
 class UnlockScreen extends ConsumerStatefulWidget {
@@ -70,6 +73,12 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
   }
 
   Future<void> _initializeUnlockState() async {
+    PerformanceMarks.unlockScreenInit();
+    if (PerformanceMarks.enabled) {
+      unawaited(
+        verifyNativePbkdf2().then(PerformanceMarks.pbkdf2SelfCheck),
+      );
+    }
     final requestId = ++_initRequestId;
     try {
       await _coordinator.readyToAuthenticate;
@@ -112,6 +121,9 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
       _loadFailed = false;
     });
 
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) PerformanceMarks.unlockScreenReadyFrame();
+    });
     _syncLockoutTimer();
 
     // Auto-trigger biometric once if that's the method.
@@ -185,12 +197,19 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
     _syncLockoutTimer();
   }
 
+  void _scheduleResultFrameMark() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      PerformanceMarks.unlockResultFrame();
+    });
+  }
+
   void _applyResult(
     UnlockResult result, {
     required UnlockMethod method,
     required VoidCallback clearCredential,
     bool showBiometricError = true,
   }) {
+    _scheduleResultFrameMark();
     final defaultMessage = switch (method) {
       UnlockMethod.pin => 'Incorrect PIN.',
       UnlockMethod.password => 'Incorrect password.',
@@ -199,6 +218,9 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
 
     switch (result.status) {
       case UnlockStatus.success:
+        PerformanceMarks.unlockSucceeded();
+        FocusManager.instance.primaryFocus?.unfocus();
+        return;
       case UnlockStatus.busy:
         return;
       case UnlockStatus.invalidCredential:
@@ -265,24 +287,34 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
       _isAuthenticating = true;
       _errorMessage = null;
     });
+    PerformanceMarks.unlockSubmitted();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      PerformanceMarks.unlockFeedbackFrame();
+    });
 
+    var unlocked = false;
     try {
       final result = await _coordinator.unlockWithPin(pin);
+      PerformanceMarks.unlockAuthReturned();
       if (!mounted) return;
+      unlocked = result.isSuccess;
       _applyResult(
         result,
         method: UnlockMethod.pin,
         clearCredential: _pinController.clear,
       );
     } catch (_) {
+      PerformanceMarks.unlockAuthReturned();
       if (mounted) {
         setState(() {
           _errorMessage = 'Unable to unlock vault. Please try again.';
         });
         _pinController.clear();
+        _scheduleResultFrameMark();
       }
     } finally {
-      if (mounted) {
+      // Keep the feedback visible while a successful unlock transitions out.
+      if (mounted && !unlocked) {
         setState(() {
           _isAuthenticating = false;
         });
@@ -311,24 +343,33 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
       _isAuthenticating = true;
       _errorMessage = null;
     });
+    PerformanceMarks.unlockSubmitted();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      PerformanceMarks.unlockFeedbackFrame();
+    });
 
+    var unlocked = false;
     try {
       final result = await _coordinator.unlockWithPassword(password);
+      PerformanceMarks.unlockAuthReturned();
       if (!mounted) return;
+      unlocked = result.isSuccess;
       _applyResult(
         result,
         method: UnlockMethod.password,
         clearCredential: _passwordController.clear,
       );
     } catch (_) {
+      PerformanceMarks.unlockAuthReturned();
       if (mounted) {
         setState(() {
           _errorMessage = 'Unable to unlock vault. Please try again.';
         });
         _passwordController.clear();
+        _scheduleResultFrameMark();
       }
     } finally {
-      if (mounted) {
+      if (mounted && !unlocked) {
         setState(() => _isAuthenticating = false);
       }
     }
@@ -343,10 +384,17 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
         _errorMessage = null;
       }
     });
+    PerformanceMarks.unlockSubmitted();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      PerformanceMarks.unlockFeedbackFrame();
+    });
 
+    var unlocked = false;
     try {
       final result = await _coordinator.unlockWithBiometric();
+      PerformanceMarks.unlockAuthReturned();
       if (!mounted) return;
+      unlocked = result.isSuccess;
       _applyResult(
         result,
         method: UnlockMethod.biometric,
@@ -354,14 +402,16 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
         showBiometricError: showError,
       );
     } catch (_) {
+      PerformanceMarks.unlockAuthReturned();
       if (mounted && showError) {
         setState(() {
           _errorMessage =
               'Unable to unlock vault. Please use your backup credential.';
         });
+        _scheduleResultFrameMark();
       }
     } finally {
-      if (mounted) {
+      if (mounted && !unlocked) {
         setState(() {
           _isAuthenticating = false;
         });
@@ -376,14 +426,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
   Widget build(BuildContext context) {
     if (_isLoading ||
         (_authMethod == null && !_cleanupFailed && !_loadFailed)) {
-      return Scaffold(
-        backgroundColor: context.backgroundColor,
-        body: Center(
-          child: CircularProgressIndicator(
-            color: context.accentColor,
-          ),
-        ),
-      );
+      return const UnlockLoadingPlaceholder();
     }
 
     return Scaffold(
@@ -392,35 +435,23 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
         child: Center(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
-            child: TweenAnimationBuilder<double>(
-              tween: Tween(begin: 0, end: 1),
-              duration: const Duration(milliseconds: 260),
-              curve: Curves.easeOutCubic,
-              builder: (context, value, child) => Opacity(
-                opacity: value,
-                child: Transform.translate(
-                  offset: Offset(0, (1 - value) * 12),
-                  child: child,
-                ),
-              ),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 400),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildLogo(),
-                    const SizedBox(height: 24),
-                    _buildAppName(),
-                    const SizedBox(height: 8),
-                    _buildInstruction(),
-                    const SizedBox(height: 32),
-                    _buildAuthWidget(),
-                    const SizedBox(height: 16),
-                    _buildErrorSlot(),
-                    _buildSecuritySlot(),
-                  ],
-                ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 400),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildLogo(),
+                  const SizedBox(height: 24),
+                  _buildAppName(),
+                  const SizedBox(height: 8),
+                  _buildInstruction(),
+                  const SizedBox(height: 32),
+                  _buildAuthWidget(),
+                  const SizedBox(height: 16),
+                  _buildErrorSlot(),
+                  _buildSecuritySlot(),
+                ],
               ),
             ),
           ),
@@ -547,6 +578,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
       enabled: _inputEnabled,
       autofillEnabled: _autofillEnabled,
       isLoading: _isAuthenticating,
+      loadingLabel: 'Unlocking\u2026',
     );
   }
 
@@ -716,32 +748,31 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
   }
 
   Widget _buildErrorSlot() {
-    return AnimatedSize(
-      duration: _fast,
-      curve: Curves.easeOutCubic,
-      alignment: Alignment.topCenter,
-      child: _errorMessage == null
-          ? const SizedBox(width: double.infinity)
-          : Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(Icons.error_outline, size: 18, color: AppColors.error),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    _errorMessage!,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: AppColors.error,
-                      fontSize: 14,
-                      height: 1.3,
-                      fontFamily: 'GoogleSansFlex',
-                    ),
-                  ),
-                ),
-              ],
+    if (_errorMessage == null) {
+      return const SizedBox(width: double.infinity);
+    }
+    return Semantics(
+      liveRegion: true,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.error_outline, size: 18, color: AppColors.error),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              _errorMessage!,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: AppColors.error,
+                fontSize: 14,
+                height: 1.3,
+                fontFamily: 'GoogleSansFlex',
+              ),
             ),
+          ),
+        ],
+      ),
     );
   }
 

@@ -13,6 +13,7 @@ import '../providers/vault_providers.dart';
 import '../providers/smart_collection_providers.dart';
 import '../providers/operation_provider.dart';
 import '../services/auto_kill_service.dart';
+import '../services/performance_marks.dart';
 import '../services/vault_service.dart';
 import '../services/pb/pocketbase_runtime.dart';
 import '../services/gallery_file_query.dart';
@@ -23,6 +24,7 @@ import '../utils/toast_utils.dart';
 import '../utils/responsive_utils.dart';
 import '../utils/path_utils.dart';
 import '../widgets/gallery/gallery_file_thumbnail.dart';
+import '../widgets/gallery/gallery_grid_skeleton.dart';
 import '../widgets/gallery/gallery_vault_drawer.dart';
 import '../widgets/floating_capsule_bottom_bar.dart';
 import '../widgets/file_info_sheet.dart';
@@ -74,6 +76,9 @@ class _GalleryVaultScreenState extends ConsumerState<GalleryVaultScreen> {
     _pageController = PageController();
     _loadEnabledCategories();
     _initializeVault();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      PerformanceMarks.vaultFirstFrame();
+    });
   }
 
   @override
@@ -85,16 +90,24 @@ class _GalleryVaultScreenState extends ConsumerState<GalleryVaultScreen> {
 
   Future<void> _initializeVault() async {
     final vault = ref.read(vaultServiceProvider);
+    final indexWatch = PerformanceMarks.enabled ? (Stopwatch()..start()) : null;
     try {
       await vault.initializeFileIndex();
     } catch (e) {
       if (mounted) debugPrint('[Vault] initialization failed: $e');
       return;
     }
+    if (indexWatch != null) {
+      PerformanceMarks.vaultIndexInitialized(indexWatch.elapsedMilliseconds);
+    }
     if (!mounted) return;
     ref.read(isDecoyModeProvider.notifier).state =
         ref.read(decoyServiceProvider).isDecoyModeActive;
+    final loadWatch = PerformanceMarks.enabled ? (Stopwatch()..start()) : null;
     await ref.read(vaultNotifierProvider.notifier).loadFiles();
+    if (loadWatch != null) {
+      PerformanceMarks.vaultFilesLoaded(loadWatch.elapsedMilliseconds);
+    }
     if (!mounted) return;
 
     // Everything below is nonessential for the first file listing. Wait for
@@ -102,6 +115,7 @@ class _GalleryVaultScreenState extends ConsumerState<GalleryVaultScreen> {
     // what's-new checks, or the PocketBase sidecar.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      PerformanceMarks.vaultListingFrame();
       WhatsNewService.instance.startRemoteRefresh();
       unawaited(_maybeShowWhatsNew());
       unawaited(_initializeSecondaryIndexes(vault));
@@ -760,86 +774,101 @@ class _GalleryVaultScreenState extends ConsumerState<GalleryVaultScreen> {
       VaultedFileType? filterType, AsyncValue<List<VaultedFile>> filesAsync) {
     final tabKey = _tabKeyFor(filterType);
 
-    return filesAsync.when(
-      loading: () => Center(
-        child: CircularProgressIndicator(
-          valueColor: AlwaysStoppedAnimation(context.accentColor),
-        ),
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 160),
+      switchInCurve: Curves.easeOut,
+      switchOutCurve: Curves.easeIn,
+      layoutBuilder: (currentChild, previousChildren) => Stack(
+        fit: StackFit.expand,
+        children: [
+          ...previousChildren,
+          if (currentChild != null) currentChild,
+        ],
       ),
-      error: (error, stack) => Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.error_outline,
-                size: 64, color: AppColors.lightTextTertiary),
-            const SizedBox(height: 16),
-            Text(
-              'Failed to load files',
-              style: TextStyle(
-                fontFamily: 'GoogleSansFlex',
-                color: context.textSecondary,
+      child: filesAsync.when(
+        loading: () => GalleryGridSkeleton(
+          key: ValueKey('gallery-loading-$tabKey'),
+        ),
+        error: (error, stack) => Center(
+          key: ValueKey('gallery-error-$tabKey'),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.error_outline,
+                  size: 64, color: AppColors.lightTextTertiary),
+              const SizedBox(height: 16),
+              Text(
+                'Failed to load files',
+                style: TextStyle(
+                  fontFamily: 'GoogleSansFlex',
+                  color: context.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 16),
+              ElevatedButton(
+                onPressed: () =>
+                    ref.read(vaultNotifierProvider.notifier).loadFiles(),
+                child: const Text('Retry'),
+              ),
+            ],
+          ),
+        ),
+        data: (allFiles) {
+          var files = queryGalleryFiles(allFiles,
+              category: VaultCategory.values
+                  .firstWhere((category) => category.filterType == filterType),
+              search: ref.watch(searchQueryProvider),
+              filter: ref.watch(fileFilterProvider));
+
+          // Apply sorting
+          final sortOption = ref.watch(sortOptionProvider);
+          files = ref.read(vaultServiceProvider).sortFiles(files, sortOption);
+
+          if (files.isEmpty) {
+            return KeyedSubtree(
+              key: ValueKey('gallery-empty-$tabKey'),
+              child: _buildEmptyState(filterType),
+            );
+          }
+
+          return RefreshIndicator(
+            key: ValueKey('gallery-data-$tabKey'),
+            onRefresh: () async {
+              await ref.read(vaultNotifierProvider.notifier).refresh();
+            },
+            color: context.accentColor,
+            child: GridView.builder(
+              padding: EdgeInsets.fromLTRB(
+                8,
+                8,
+                8,
+                MediaQuery.of(context).padding.bottom +
+                    FloatingCapsuleBottomBar.bottomFootprintFor(context) +
+                    24,
+              ),
+              gridDelegate: ResponsiveGridDelegate.responsive(
+                context,
+                compact: 3,
+                medium: 4,
+                expanded: 6,
+                crossAxisSpacing: 4,
+                mainAxisSpacing: 4,
+                childAspectRatio: 1,
+              ),
+              // Performance optimizations
+              addAutomaticKeepAlives:
+                  false, // Reduces memory overhead for off-screen items
+              addRepaintBoundaries:
+                  true, // Isolates paint operations for each item
+              itemCount: files.length,
+              itemBuilder: (context, index) => RepaintBoundary(
+                key: ValueKey(files[index].id),
+                child: _buildFileItem(files[index], tabKey),
               ),
             ),
-            const SizedBox(height: 16),
-            ElevatedButton(
-              onPressed: () =>
-                  ref.read(vaultNotifierProvider.notifier).loadFiles(),
-              child: const Text('Retry'),
-            ),
-          ],
-        ),
+          );
+        },
       ),
-      data: (allFiles) {
-        var files = queryGalleryFiles(allFiles,
-            category: VaultCategory.values
-                .firstWhere((category) => category.filterType == filterType),
-            search: ref.watch(searchQueryProvider),
-            filter: ref.watch(fileFilterProvider));
-
-        // Apply sorting
-        final sortOption = ref.watch(sortOptionProvider);
-        files = ref.read(vaultServiceProvider).sortFiles(files, sortOption);
-
-        if (files.isEmpty) {
-          return _buildEmptyState(filterType);
-        }
-
-        return RefreshIndicator(
-          onRefresh: () async {
-            await ref.read(vaultNotifierProvider.notifier).refresh();
-          },
-          color: context.accentColor,
-          child: GridView.builder(
-            padding: EdgeInsets.fromLTRB(
-              8,
-              8,
-              8,
-              MediaQuery.of(context).padding.bottom +
-                  FloatingCapsuleBottomBar.bottomFootprintFor(context) +
-                  24,
-            ),
-            gridDelegate: ResponsiveGridDelegate.responsive(
-              context,
-              compact: 3,
-              medium: 4,
-              expanded: 6,
-              crossAxisSpacing: 4,
-              mainAxisSpacing: 4,
-              childAspectRatio: 1,
-            ),
-            // Performance optimizations
-            addAutomaticKeepAlives:
-                false, // Reduces memory overhead for off-screen items
-            addRepaintBoundaries:
-                true, // Isolates paint operations for each item
-            itemCount: files.length,
-            itemBuilder: (context, index) => RepaintBoundary(
-              key: ValueKey(files[index].id),
-              child: _buildFileItem(files[index], tabKey),
-            ),
-          ),
-        );
-      },
     );
   }
 

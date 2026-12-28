@@ -26,6 +26,7 @@ import 'services/legal_consent_service.dart';
 import 'screens/auth_method_selection_screen.dart';
 import 'screens/legal_consent_screen.dart';
 import 'screens/unlock_screen.dart';
+import 'widgets/unlock_loading_placeholder.dart';
 import 'autofill_app.dart';
 import 'utils/frame_rate_optimizer.dart';
 import 'utils/navigator_key.dart';
@@ -219,18 +220,8 @@ class _AppInitializerState extends ConsumerState<AppInitializer> {
 
   @override
   Widget build(BuildContext context) {
-    final isDarkMode = Theme.of(context).brightness == Brightness.dark;
-
     if (_isLoading) {
-      return Scaffold(
-        backgroundColor: isDarkMode ? const Color(0xFF1A1A1D) : Colors.white,
-        body: Center(
-          child: CircularProgressIndicator(
-            color:
-                isDarkMode ? const Color(0xFF5C9CE6) : const Color(0xFF1976D2),
-          ),
-        ),
-      );
+      return const UnlockLoadingPlaceholder(label: 'Starting Latch\u2026');
     }
 
     if (!_legalAccepted) {

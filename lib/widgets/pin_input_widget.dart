@@ -27,6 +27,7 @@ class PinInputWidget extends StatefulWidget {
   final bool enabled;
   final bool autofillEnabled;
   final bool isLoading;
+  final String? loadingLabel;
 
   const PinInputWidget({
     super.key,
@@ -37,6 +38,7 @@ class PinInputWidget extends StatefulWidget {
     this.enabled = true,
     this.autofillEnabled = false,
     this.isLoading = false,
+    this.loadingLabel,
   });
 
   @override
@@ -92,17 +94,18 @@ class _PinInputWidgetState extends State<PinInputWidget> {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: context.surfaceColor,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: context.borderColor),
-      ),
-      child: GestureDetector(
-        onTap: widget.enabled
-            ? () => FocusScope.of(context).requestFocus(_focusNode)
-            : null,
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: widget.enabled
+          ? () => FocusScope.of(context).requestFocus(_focusNode)
+          : null,
+      child: Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: context.surfaceColor,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: context.borderColor),
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -124,14 +127,34 @@ class _PinInputWidgetState extends State<PinInputWidget> {
             ),
             const SizedBox(height: 16),
             if (widget.isLoading)
-              const SizedBox(
+              SizedBox(
                 height: 48,
                 width: double.infinity,
                 child: Center(
-                  child: SizedBox(
-                    width: 24,
-                    height: 24,
-                    child: CircularProgressIndicator(strokeWidth: 2.4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.4,
+                          color: context.accentColor,
+                        ),
+                      ),
+                      if (widget.loadingLabel != null) ...[
+                        const SizedBox(width: 12),
+                        Text(
+                          widget.loadingLabel!,
+                          style: TextStyle(
+                            fontFamily: 'GoogleSansFlex',
+                            fontSize: 15,
+                            fontWeight: FontWeight.w500,
+                            color: context.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               )
