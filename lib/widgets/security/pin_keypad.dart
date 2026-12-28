@@ -52,54 +52,60 @@ class PinKeypad extends StatelessWidget {
       return const SizedBox(height: 56);
     }
     final isBackspace = value == 'backspace';
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        key: ValueKey(
-          isBackspace ? 'pin_keypad_backspace' : 'pin_keypad_$value',
-        ),
-        borderRadius: BorderRadius.circular(16),
-        onTap: enabled
-            ? () {
-                if (hapticsEnabled) {
-                  if (isBackspace) {
-                    HapticFeedback.lightImpact();
-                  } else {
-                    HapticFeedback.selectionClick();
-                  }
-                }
-                if (isBackspace) {
-                  onBackspace();
-                } else {
-                  onDigit(value);
-                }
-              }
-            : null,
-        child: SizedBox(
-          height: 56,
-          child: Center(
-            child: isBackspace
-                ? Semantics(
-                    button: true,
-                    label: 'Delete last digit',
-                    child: Icon(
-                      Icons.backspace_outlined,
-                      size: 24,
-                      color: enabled
-                          ? context.textSecondary
-                          : context.textTertiary,
-                    ),
-                  )
-                : Text(
-                    value,
-                    style: TextStyle(
-                      fontFamily: 'GoogleSansFlex',
-                      fontSize: 24,
-                      fontWeight: FontWeight.w500,
-                      color:
-                          enabled ? context.textPrimary : context.textTertiary,
-                    ),
-                  ),
+    void handleTap() {
+      if (!enabled) return;
+      if (hapticsEnabled) {
+        if (isBackspace) {
+          HapticFeedback.lightImpact();
+        } else {
+          HapticFeedback.selectionClick();
+        }
+      }
+      if (isBackspace) {
+        onBackspace();
+      } else {
+        onDigit(value);
+      }
+    }
+
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: isBackspace ? 'Delete last digit' : value,
+      onTap: enabled ? handleTap : null,
+      child: ExcludeSemantics(
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: ValueKey(
+              isBackspace ? 'pin_keypad_backspace' : 'pin_keypad_$value',
+            ),
+            borderRadius: BorderRadius.circular(16),
+            onTap: enabled ? handleTap : null,
+            child: SizedBox(
+              height: 56,
+              child: Center(
+                child: isBackspace
+                    ? Icon(
+                        Icons.backspace_outlined,
+                        size: 24,
+                        color: enabled
+                            ? context.textSecondary
+                            : context.textTertiary,
+                      )
+                    : Text(
+                        value,
+                        style: TextStyle(
+                          fontFamily: 'GoogleSansFlex',
+                          fontSize: 24,
+                          fontWeight: FontWeight.w500,
+                          color: enabled
+                              ? context.textPrimary
+                              : context.textTertiary,
+                        ),
+                      ),
+              ),
+            ),
           ),
         ),
       ),

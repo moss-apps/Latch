@@ -242,7 +242,11 @@ class _CurrentCredentialVerifierState extends State<CurrentCredentialVerifier> {
                               : Colors.white,
                         ),
                       )
-                    : const Icon(Icons.fingerprint, size: 38),
+                    : const Icon(
+                        Icons.fingerprint,
+                        size: 38,
+                        semanticLabel: 'Verify with biometrics',
+                      ),
               ),
             ),
           ),
