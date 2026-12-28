@@ -26,9 +26,11 @@ class _ChangeSecurityScreenState extends State<ChangeSecurityScreen> {
   String? _backupAuthMethod;
   BiometricAvailability? _biometricAvailability;
   bool _isLoading = true;
+  bool _hasLoadError = false;
   bool _autofillEnabled = false;
   bool _biometricEnabled = false;
   bool _updatingBiometric = false;
+  bool _updatingAutofill = false;
 
   @override
   void initState() {
@@ -54,15 +56,27 @@ class _ChangeSecurityScreenState extends State<ChangeSecurityScreen> {
         _biometricAvailability = values[3] as BiometricAvailability;
         _backupAuthMethod = values[4] as String?;
         _isLoading = false;
+        _hasLoadError = false;
         _updatingBiometric = false;
+        _updatingAutofill = false;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _isLoading = false;
+        _hasLoadError = true;
         _updatingBiometric = false;
+        _updatingAutofill = false;
       });
     }
+  }
+
+  Future<void> _retryLoad() async {
+    setState(() {
+      _isLoading = true;
+      _hasLoadError = false;
+    });
+    await _loadState();
   }
 
   String get _biometricLabel {
@@ -119,9 +133,24 @@ class _ChangeSecurityScreenState extends State<ChangeSecurityScreen> {
   }
 
   Future<void> _handleAutofillToggle(bool value) async {
+    if (_updatingAutofill) return;
+
     if (!value) {
-      await _authService.setUnlockAutofillEnabled(false);
-      if (mounted) setState(() => _autofillEnabled = false);
+      setState(() => _updatingAutofill = true);
+      var ok = false;
+      try {
+        ok = await _authService.setUnlockAutofillEnabled(false);
+      } catch (_) {
+        ok = false;
+      }
+      if (!mounted) return;
+      setState(() {
+        _updatingAutofill = false;
+        if (ok) _autofillEnabled = false;
+      });
+      if (!ok) {
+        ToastUtils.showError('Unable to disable credential autofill');
+      }
       return;
     }
 
@@ -132,8 +161,21 @@ class _ChangeSecurityScreenState extends State<ChangeSecurityScreen> {
     );
 
     if (confirmed == true && mounted) {
-      await _authService.setUnlockAutofillEnabled(true);
-      setState(() => _autofillEnabled = true);
+      setState(() => _updatingAutofill = true);
+      var ok = false;
+      try {
+        ok = await _authService.setUnlockAutofillEnabled(true);
+      } catch (_) {
+        ok = false;
+      }
+      if (!mounted) return;
+      setState(() {
+        _updatingAutofill = false;
+        if (ok) _autofillEnabled = true;
+      });
+      if (!ok) {
+        ToastUtils.showError('Unable to enable credential autofill');
+      }
     }
   }
 
@@ -157,101 +199,135 @@ class _ChangeSecurityScreenState extends State<ChangeSecurityScreen> {
       ),
       body: _isLoading
           ? Center(
-              child: CircularProgressIndicator(color: context.accentColor),
+              child: CircularProgressIndicator(
+                color: context.accentColor,
+                semanticsLabel: 'Loading security settings',
+              ),
             )
-          : ListView(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
-              children: [
-                _sectionTitle('Vault access'),
-                _currentMethodTile(),
-                ..._authOptionTiles(),
-                if (_currentAuthMethod != 'biometric') ...[
-                  const SizedBox(height: 4),
-                  _fingerprintTile(),
-                ],
-                if (_currentAuthMethod == 'biometric') ...[
-                  const SizedBox(height: 12),
-                  SecurityInfoBanner(
-                    message: _backupAuthMethod == null
-                        ? 'Fingerprint is the only unlock method on this vault. Switch to a PIN or password to add a backup.'
-                        : 'Switching to a PIN or password keeps fingerprint available as quick unlock.',
-                    icon: Icons.info_outline,
-                  ),
-                ],
-                const SizedBox(height: 24),
-                _sectionTitle('Additional security'),
-                SwitchListTile(
-                  key: const ValueKey('autofill_switch'),
-                  value: _autofillEnabled,
-                  onChanged: _handleAutofillToggle,
-                  contentPadding: EdgeInsets.zero,
-                  secondary: Icon(
-                    Icons.password_outlined,
-                    color: context.accentColor,
-                  ),
-                  title: const Text(
-                    'Credential autofill',
-                    style: TextStyle(
-                      fontFamily: 'GoogleSansFlex',
-                      fontWeight: FontWeight.w500,
+          : _hasLoadError
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const SecurityErrorBanner(
+                          message: 'Unable to load security settings.',
+                        ),
+                        const SizedBox(height: 16),
+                        SecurityPrimaryButton(
+                          key: const ValueKey('security_settings_retry'),
+                          label: 'Retry',
+                          icon: Icons.refresh,
+                          onPressed: _retryLoad,
+                        ),
+                      ],
                     ),
                   ),
-                  subtitle: Text(
-                    'Let password managers fill your PIN or password',
-                    style: TextStyle(
-                      fontFamily: 'GoogleSansFlex',
-                      fontSize: 12,
-                      color: context.textTertiary,
+                )
+              : ListView(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+                  children: [
+                    _sectionTitle('Vault access'),
+                    _currentMethodTile(),
+                    ..._authOptionTiles(),
+                    if (_currentAuthMethod != 'biometric') ...[
+                      const SizedBox(height: 4),
+                      _fingerprintTile(),
+                    ],
+                    if (_currentAuthMethod == 'biometric') ...[
+                      const SizedBox(height: 12),
+                      SecurityInfoBanner(
+                        message: _backupAuthMethod == null
+                            ? '$_biometricLabel is the only unlock method on this vault. Switch to a PIN or password to add a backup.'
+                            : 'Switching to a PIN or password keeps $_biometricLabel available as quick unlock.',
+                        icon: Icons.info_outline,
+                      ),
+                    ],
+                    const SizedBox(height: 24),
+                    _sectionTitle('Additional security'),
+                    SwitchListTile(
+                      key: const ValueKey('autofill_switch'),
+                      value: _autofillEnabled,
+                      onChanged:
+                          _updatingAutofill ? null : _handleAutofillToggle,
+                      contentPadding: EdgeInsets.zero,
+                      secondary: Icon(
+                        Icons.password_outlined,
+                        color: context.accentColor,
+                      ),
+                      title: const Text(
+                        'Credential autofill',
+                        style: TextStyle(
+                          fontFamily: 'GoogleSansFlex',
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      subtitle: Text(
+                        'Let password managers fill your PIN or password',
+                        style: TextStyle(
+                          fontFamily: 'GoogleSansFlex',
+                          fontSize: 12,
+                          color: context.textTertiary,
+                        ),
+                      ),
                     ),
-                  ),
+                  ],
                 ),
-              ],
-            ),
     );
   }
 
   Widget _sectionTitle(String title) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
-      child: Text(
-        title,
-        style: TextStyle(
-          fontFamily: 'GoogleSansFlex',
-          fontSize: 13,
-          fontWeight: FontWeight.w600,
-          color: context.accentColor,
+      child: Semantics(
+        header: true,
+        child: Text(
+          title,
+          style: TextStyle(
+            fontFamily: 'GoogleSansFlex',
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: context.accentColor,
+          ),
         ),
       ),
     );
   }
 
   Widget _currentMethodTile() {
-    final (icon, label) = switch (_currentAuthMethod) {
+    final method = _currentAuthMethod;
+    final (icon, label) = switch (method) {
       'password' => (Icons.key_outlined, 'Password'),
       'pin' => (Icons.pin_outlined, 'PIN'),
       'biometric' => (Icons.fingerprint, 'Biometric'),
       _ => (Icons.security, 'None'),
     };
+    final VoidCallback? onTap = switch (method) {
+      'password' => () => _openAndReload(
+            () => ChangePasswordScreen(
+              currentAuthMethod: method,
+              authService: _authService,
+            ),
+          ),
+      'pin' => () => _openAndReload(
+            () => ChangePINScreen(
+              currentAuthMethod: method,
+              authService: _authService,
+            ),
+          ),
+      'biometric' => _updatingBiometric ? null : _reenrollLegacyBiometric,
+      _ => null,
+    };
 
-    return ListTile(
+    return _tile(
       key: const ValueKey('current_unlock_method_tile'),
-      contentPadding: EdgeInsets.zero,
-      leading: Icon(icon, color: context.accentColor),
-      title: Text(
-        label,
-        style: const TextStyle(
-          fontFamily: 'GoogleSansFlex',
-          fontWeight: FontWeight.w500,
-        ),
-      ),
-      subtitle: Text(
-        'Current unlock method',
-        style: TextStyle(
-          fontFamily: 'GoogleSansFlex',
-          fontSize: 12,
-          color: context.textTertiary,
-        ),
-      ),
+      icon: icon,
+      title: label,
+      subtitle: 'Current unlock method',
+      onTap: onTap,
+      showChevron: onTap != null,
     );
   }
 
@@ -260,17 +336,6 @@ class _ChangeSecurityScreenState extends State<ChangeSecurityScreen> {
     switch (method) {
       case 'password':
         return [
-          _tile(
-            icon: Icons.key_outlined,
-            title: 'Change password',
-            subtitle: 'Use a new password',
-            onTap: () => _openAndReload(
-              () => ChangePasswordScreen(
-                currentAuthMethod: method,
-                authService: _authService,
-              ),
-            ),
-          ),
           _tile(
             icon: Icons.pin_outlined,
             title: 'PIN',
@@ -285,17 +350,6 @@ class _ChangeSecurityScreenState extends State<ChangeSecurityScreen> {
         ];
       case 'pin':
         return [
-          _tile(
-            icon: Icons.pin_outlined,
-            title: 'Change PIN',
-            subtitle: 'Use a new 6-digit PIN',
-            onTap: () => _openAndReload(
-              () => ChangePINScreen(
-                currentAuthMethod: method,
-                authService: _authService,
-              ),
-            ),
-          ),
           _tile(
             icon: Icons.key_outlined,
             title: 'Password',
@@ -364,7 +418,10 @@ class _ChangeSecurityScreenState extends State<ChangeSecurityScreen> {
       onChanged: _updatingBiometric ? null : _handleFingerprintToggle,
       contentPadding: EdgeInsets.zero,
       secondary: Icon(Icons.fingerprint, color: context.accentColor),
-      title: Row(
+      title: Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           Text(
             _biometricLabel,
@@ -373,37 +430,38 @@ class _ChangeSecurityScreenState extends State<ChangeSecurityScreen> {
               fontWeight: FontWeight.w500,
             ),
           ),
-          const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-            decoration: BoxDecoration(
-              color: enabled
-                  ? (context.isDarkMode
-                          ? AppColors.darkSuccess
-                          : AppColors.success)
-                      .withValues(alpha: 0.16)
-                  : context.backgroundSecondary,
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(
+          ExcludeSemantics(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
                 color: enabled
                     ? (context.isDarkMode
                             ? AppColors.darkSuccess
                             : AppColors.success)
-                        .withValues(alpha: 0.4)
-                    : context.borderColor,
+                        .withValues(alpha: 0.16)
+                    : context.backgroundSecondary,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: enabled
+                      ? (context.isDarkMode
+                              ? AppColors.darkSuccess
+                              : AppColors.success)
+                          .withValues(alpha: 0.4)
+                      : context.borderColor,
+                ),
               ),
-            ),
-            child: Text(
-              enabled ? 'ON' : 'OFF',
-              style: TextStyle(
-                fontFamily: 'GoogleSansFlex',
-                fontSize: 10.5,
-                fontWeight: FontWeight.w700,
-                color: enabled
-                    ? (context.isDarkMode
-                        ? AppColors.darkSuccess
-                        : AppColors.success)
-                    : context.textTertiary,
+              child: Text(
+                enabled ? 'ON' : 'OFF',
+                style: TextStyle(
+                  fontFamily: 'GoogleSansFlex',
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  color: enabled
+                      ? (context.isDarkMode
+                          ? AppColors.darkSuccess
+                          : AppColors.success)
+                      : context.textTertiary,
+                ),
               ),
             ),
           ),
@@ -421,12 +479,15 @@ class _ChangeSecurityScreenState extends State<ChangeSecurityScreen> {
   }
 
   Widget _tile({
+    Key? key,
     required IconData icon,
     required String title,
     required String subtitle,
     VoidCallback? onTap,
+    bool showChevron = true,
   }) {
     return ListTile(
+      key: key,
       contentPadding: EdgeInsets.zero,
       leading: Icon(icon, color: context.accentColor),
       title: Text(
@@ -444,7 +505,9 @@ class _ChangeSecurityScreenState extends State<ChangeSecurityScreen> {
           color: context.textTertiary,
         ),
       ),
-      trailing: Icon(Icons.chevron_right, color: context.textTertiary),
+      trailing: showChevron
+          ? Icon(Icons.chevron_right, color: context.textTertiary)
+          : null,
       onTap: onTap,
     );
   }
@@ -483,6 +546,7 @@ class _AutofillWarningDialogState extends State<_AutofillWarningDialog> {
   Widget build(BuildContext context) {
     final errorColor = Theme.of(context).colorScheme.error;
     return AlertDialog(
+      scrollable: true,
       icon: Icon(Icons.warning_amber_rounded, size: 40, color: errorColor),
       title: const Text('Enable Autofill?'),
       content: Column(

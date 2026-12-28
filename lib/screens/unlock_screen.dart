@@ -10,6 +10,7 @@ import '../services/unlock_coordinator.dart';
 import '../utils/pbkdf2_isolate.dart';
 import '../widgets/adaptive_logo.dart';
 import '../widgets/pin_input_widget.dart';
+import '../widgets/security/security_password_field.dart';
 import '../widgets/unlock_loading_placeholder.dart';
 
 // Unlock screen for returning users.
@@ -129,7 +130,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
       if (mounted) PerformanceMarks.unlockScreenReadyFrame();
     });
     _syncLockoutTimer();
-    if (config.biometricEnabled && config.authMethod != 'biometric') {
+    if (config.biometricEnabled || config.authMethod == 'biometric') {
       unawaited(_loadBiometricLabel());
     }
 
@@ -500,16 +501,19 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
   }
 
   Widget _buildAppName() {
-    return Text(
-      'Latch',
-      style: TextStyle(
-        fontSize: 32,
-        fontWeight: FontWeight.w700,
-        color: context.textPrimary,
-        fontFamily: 'GoogleSansFlex',
-        letterSpacing: -0.5,
+    return Semantics(
+      header: true,
+      child: Text(
+        'Latch',
+        style: TextStyle(
+          fontSize: 32,
+          fontWeight: FontWeight.w700,
+          color: context.textPrimary,
+          fontFamily: 'GoogleSansFlex',
+          letterSpacing: -0.5,
+        ),
+        textAlign: TextAlign.center,
       ),
-      textAlign: TextAlign.center,
     );
   }
 
@@ -527,7 +531,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
       label = switch (_authMethod) {
         'pin' => 'Enter your PIN to unlock',
         'password' => 'Enter your password to unlock',
-        _ => 'Use biometrics to unlock',
+        _ => 'Use $_biometricName to unlock',
       };
     }
 
@@ -597,6 +601,19 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
     );
   }
 
+  String get _biometricName {
+    switch (_biometricLabel) {
+      case 'Fingerprint':
+        return 'fingerprint';
+      case 'Face ID':
+        return 'Face ID';
+      case 'Biometric':
+        return 'biometrics';
+      default:
+        return _biometricLabel;
+    }
+  }
+
   String get _quickUnlockLabel {
     switch (_biometricLabel) {
       case 'Fingerprint':
@@ -608,6 +625,14 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
       default:
         return 'Use $_biometricLabel';
     }
+  }
+
+  String get _biometricUnlockLabel => 'Unlock with $_biometricName';
+
+  IconData get _biometricIcon {
+    if (_biometricLabel.contains('Face')) return Icons.face_outlined;
+    if (_biometricLabel.contains('Iris')) return Icons.visibility_outlined;
+    return Icons.fingerprint;
   }
 
   Widget _buildQuickBiometricButton() {
@@ -636,7 +661,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
                 color: context.accentColor,
               ),
             )
-          : Icon(Icons.fingerprint, color: context.accentColor, size: 22),
+          : Icon(_biometricIcon, color: context.accentColor, size: 22),
       label: Text(_quickUnlockLabel),
     );
   }
@@ -656,6 +681,8 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
       autofillEnabled: _autofillEnabled,
       isLoading: _isAuthenticating,
       loadingLabel: 'Unlocking\u2026',
+      showCard: false,
+      showHeader: false,
     );
   }
 
@@ -663,16 +690,25 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _PasswordInputField(
+        SecurityPasswordField(
+          key: const ValueKey('unlock_password_field'),
+          toggleKey: const ValueKey('unlock_password_toggle'),
           controller: _passwordController,
+          label: 'Password',
+          hintText: _showingBackupAuth
+              ? 'Enter your backup password'
+              : 'Enter your password',
           enabled: _inputEnabled,
-          autofillEnabled: _autofillEnabled,
+          autofocus: true,
+          textInputAction: TextInputAction.done,
+          autofillHints:
+              _autofillEnabled ? const [AutofillHints.password] : null,
           onChanged: (_) {
             if (_errorMessage != null) {
               setState(() => _errorMessage = null);
             }
           },
-          onSubmitted: _handlePasswordAuth,
+          onSubmitted: (_) => _handlePasswordAuth(),
         ),
         const SizedBox(height: 16),
         _buildUnlockButton(),
@@ -717,13 +753,17 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
   Widget _buildFingerprintButton() {
     return Semantics(
       button: true,
-      label: 'Unlock with biometrics',
+      enabled: _inputEnabled,
+      label: _isBiometricAuthenticating
+          ? '$_biometricUnlockLabel, authenticating'
+          : _biometricUnlockLabel,
       child: Material(
         color:
             context.accentColor.withValues(alpha: _inputEnabled ? 0.12 : 0.06),
         shape: const CircleBorder(),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
+          key: const ValueKey('biometric_unlock_button'),
           onTap: _inputEnabled ? () => _handleBiometricAuth() : null,
           child: SizedBox(
             width: 88,
@@ -739,7 +779,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
                       ),
                     )
                   : Icon(
-                      Icons.fingerprint,
+                      _biometricIcon,
                       size: 44,
                       color: _inputEnabled
                           ? context.accentColor
@@ -772,7 +812,7 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
                   }
                 : null,
             child: Text(
-              'Use biometric instead',
+              'Use $_biometricName instead',
               style: TextStyle(
                 color: context.textSecondary,
                 fontFamily: 'GoogleSansFlex',
@@ -829,7 +869,10 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
       return const SizedBox(width: double.infinity);
     }
     return Semantics(
+      container: true,
       liveRegion: true,
+      label: _errorMessage,
+      excludeSemantics: true,
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -883,132 +926,40 @@ class _UnlockScreenState extends ConsumerState<UnlockScreen>
       return const SizedBox(width: double.infinity);
     }
 
-    return AnimatedSize(
-      duration: _fast,
-      curve: Curves.easeOutCubic,
-      alignment: Alignment.topCenter,
-      child: Padding(
-        padding: const EdgeInsets.only(top: 12),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(icon, size: 18, color: color),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                message,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: color,
-                  fontSize: 13,
-                  height: 1.3,
-                  fontFamily: 'GoogleSansFlex',
-                  fontFeatures: [FontFeature.tabularFigures()],
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      label: message,
+      excludeSemantics: true,
+      child: AnimatedSize(
+        duration: _fast,
+        curve: Curves.easeOutCubic,
+        alignment: Alignment.topCenter,
+        child: Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(icon, size: 18, color: color),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  message,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 13,
+                    height: 1.3,
+                    fontFamily: 'GoogleSansFlex',
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
                 ),
               ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _PasswordInputField extends StatefulWidget {
-  const _PasswordInputField({
-    required this.controller,
-    required this.enabled,
-    required this.autofillEnabled,
-    required this.onChanged,
-    required this.onSubmitted,
-  });
-
-  final TextEditingController controller;
-  final bool enabled;
-  final bool autofillEnabled;
-  final ValueChanged<String> onChanged;
-  final VoidCallback onSubmitted;
-
-  @override
-  State<_PasswordInputField> createState() => _PasswordInputFieldState();
-}
-
-class _PasswordInputFieldState extends State<_PasswordInputField> {
-  bool _obscure = true;
-
-  @override
-  Widget build(BuildContext context) {
-    return TextField(
-      controller: widget.controller,
-      autofocus: true,
-      enabled: widget.enabled,
-      obscureText: _obscure,
-      autofillHints:
-          widget.autofillEnabled ? const [AutofillHints.password] : null,
-      style: TextStyle(
-        fontFamily: 'GoogleSansFlex',
-        fontSize: 16,
-        color: context.textPrimary,
-      ),
-      decoration: InputDecoration(
-        labelText: 'Password',
-        hintText: 'Enter your password',
-        labelStyle: TextStyle(
-          fontFamily: 'GoogleSansFlex',
-          color: context.textSecondary,
-        ),
-        hintStyle: TextStyle(
-          fontFamily: 'GoogleSansFlex',
-          color: context.textTertiary,
-        ),
-        suffixIcon: IconButton(
-          icon: Icon(
-            _obscure
-                ? Icons.visibility_outlined
-                : Icons.visibility_off_outlined,
-            color: context.textTertiary,
-          ),
-          onPressed: widget.enabled
-              ? () => setState(() => _obscure = !_obscure)
-              : null,
-        ),
-        filled: true,
-        fillColor: context.backgroundSecondary,
-        contentPadding:
-            const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: context.borderColor),
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: context.borderColor),
-        ),
-        disabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: context.borderColor),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: context.accentColor, width: 1.6),
-        ),
-        errorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(
-            color: context.isDarkMode ? AppColors.darkError : AppColors.error,
-          ),
-        ),
-        focusedErrorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(
-            color: context.isDarkMode ? AppColors.darkError : AppColors.error,
-            width: 1.6,
+            ],
           ),
         ),
       ),
-      onChanged: widget.onChanged,
-      onSubmitted: (_) => widget.onSubmitted(),
     );
   }
 }
