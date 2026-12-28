@@ -205,38 +205,40 @@ class _PinInputWidgetState extends State<PinInputWidget> {
             onBackspace: _handleBackspace,
           ),
         ],
-        Align(
-          alignment: Alignment.topLeft,
-          child: SizedBox(
-            width: 0,
-            height: 0,
-            child: TextField(
-              controller: _textController,
-              focusNode: _focusNode,
-              enabled: widget.enabled,
-              keyboardType: TextInputType.number,
-              obscureText: true,
-              maxLength: _pinLength,
-              autofillHints: widget.autofillEnabled
-                  ? const [AutofillHints.password]
-                  : null,
-              inputFormatters: [
-                FilteringTextInputFormatter.digitsOnly,
-                LengthLimitingTextInputFormatter(_pinLength),
-              ],
-              decoration: const InputDecoration(
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                disabledBorder: InputBorder.none,
-                errorBorder: InputBorder.none,
-                focusedErrorBorder: InputBorder.none,
-                filled: false,
-                isCollapsed: true,
-                contentPadding: EdgeInsets.zero,
-                counterText: '',
+        ExcludeSemantics(
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: 0,
+              height: 0,
+              child: TextField(
+                controller: _textController,
+                focusNode: _focusNode,
+                enabled: widget.enabled,
+                keyboardType: TextInputType.number,
+                obscureText: true,
+                maxLength: _pinLength,
+                autofillHints: widget.autofillEnabled
+                    ? const [AutofillHints.password]
+                    : null,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(_pinLength),
+                ],
+                decoration: const InputDecoration(
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  disabledBorder: InputBorder.none,
+                  errorBorder: InputBorder.none,
+                  focusedErrorBorder: InputBorder.none,
+                  filled: false,
+                  isCollapsed: true,
+                  contentPadding: EdgeInsets.zero,
+                  counterText: '',
+                ),
+                onChanged: _handlePinChanged,
               ),
-              onChanged: _handlePinChanged,
             ),
           ),
         ),
