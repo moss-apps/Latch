@@ -19,6 +19,52 @@ Notable changes to Latch.
   corrupt blobs, and failed writes no longer leave files and the index out of
   step; fresh installs keep a pending rewrap marker for the original credential.
 
+### Unlock & Security
+- **Faster unlock** — native PBKDF2-HMAC-SHA256 with an ARMv8
+  crypto-extension fast path and platform fallback; key unwrapping overlaps
+  credential verification, and a unified unlock coordinator serializes attempts
+  and guards session commits. Theme and accent choices are cached to avoid a
+  flash while unlocking.
+- **Biometric quick unlock** — enable fingerprint unlock after PIN/password
+  setup or from security settings, with availability guidance and fallback to
+  the primary credential. PIN/password setup and change flows share
+  verification components, including current-credential confirmation.
+- **Loading and accessibility polish** — branded unlock placeholder and gallery
+  skeleton replace bare spinners, security widgets expose screen-reader
+  labels/headers/grouping, and opt-in timing marks
+  (`--dart-define=LATCH_TIMING=true`) can measure startup and unlock stages.
+
+### Gallery & Performance
+- **Video thumbnails** — unencrypted and encrypted videos show thumbnails
+  across the gallery, favorites, albums, tags, and smart collections. Black
+  stored frames are regenerated automatically, and one shared thumbnail widget
+  handles media while respecting hide-thumbnail settings.
+- **Lighter startup** — nonessential startup work (auto-kill, screenshot
+  protection, update checks, share intake, Recently Deleted maintenance) is
+  deferred until after the first frame; vault initialization is split into
+  critical and deferred phases; encrypted thumbnails decrypt only once scrolled
+  into view; in-memory vault metadata caches clear on lock.
+- **Slideshow timing** — slide duration is adjustable from 1–10 seconds with a
+  slider.
+
+### Notes, Autofill & Explorer
+- **Notes** — grid/list layout toggle, folder selection when creating notes,
+  save options for format/encryption/algorithm/KDF, redesigned note cards with
+  previews and pin/delete actions, and mutations serialized through the file
+  operation gate with atomic temp writes and rollback.
+- **Autofill** — framework-managed pending-intent flow with website
+  verification, cleaner field pairing, and inline feedback for mismatches,
+  empty values, and decryption failures.
+- **Password editor & explorer** — inline title validation and saving state,
+  tag entry cancel, favorite-on-create, better autofill hints, an explorer
+  overflow menu, a compact folder-path menu, and toolbar file-type filters.
+
+### Reliability
+- **What's New once per version** — highlights appear once when moving to a
+  newer version; already-seen versions and downgrades are suppressed.
+- **Shared pairing QR scanner** — backup and restore use one QR-only scanner
+  widget with higher-resolution detection and auto-zoom.
+
 ### Release safety
 - Corrected security/privacy disclosures: hiding is not encryption, backups
   preserve payload encryption choices, and HTTP pairing is not TLS. Legal

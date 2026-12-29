@@ -16,6 +16,36 @@
       ]
     },
     {
+      "title": "Unlock & Security",
+      "items": [
+        {
+          "icon": "key_outlined",
+          "title": "Faster, smarter unlock",
+          "description": "A native PBKDF2 fast path, overlapped key unwrap, and a unified unlock coordinator make unlocking quicker and more reliable."
+        },
+        {
+          "icon": "lock_outlined",
+          "title": "Fingerprint quick unlock",
+          "description": "Enable biometric unlock after setup or from security settings, with your PIN or password kept as the fallback."
+        }
+      ]
+    },
+    {
+      "title": "Gallery & performance",
+      "items": [
+        {
+          "icon": "photo_library_outlined",
+          "title": "Video thumbnails",
+          "description": "Encrypted and plain videos now show thumbnails across the gallery, albums, tags, and favorites."
+        },
+        {
+          "icon": "speed",
+          "title": "Lighter startup",
+          "description": "Startup work is deferred and thumbnails decrypt only when scrolled into view, so the vault opens sooner."
+        }
+      ]
+    },
+    {
       "title": "Security & reliability",
       "items": [
         {
