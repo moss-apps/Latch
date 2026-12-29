@@ -558,7 +558,7 @@ class ExplorerFileGrid extends ConsumerWidget {
     }
     if (file.isImage) {
       if (file.isEncrypted) {
-        return EncryptedThumbnail(file: file);
+        return VaultThumbnail(file: file);
       }
       final path = file.thumbnailPath ?? file.vaultPath;
       return OptimizedImageWidget(
@@ -566,9 +566,14 @@ class ExplorerFileGrid extends ConsumerWidget {
         fit: BoxFit.cover,
         errorWidget: _buildFilePlaceholder(file, context),
       );
-    } else if (file.isEncrypted) {
-      return EncryptedThumbnail(file: file);
-    } else if (file.thumbnailPath != null) {
+    }
+    if (file.isVideo) {
+      return VaultThumbnail(file: file);
+    }
+    if (file.isEncrypted) {
+      return VaultThumbnail(file: file);
+    }
+    if (file.thumbnailPath != null) {
       return OptimizedImageWidget(
         imageFile: File(file.thumbnailPath!),
         fit: BoxFit.cover,

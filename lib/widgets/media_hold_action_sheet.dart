@@ -199,19 +199,25 @@ class MediaHoldActionSheet extends ConsumerWidget {
 
   Widget _buildPreview(BuildContext context, WidgetRef ref) {
     const size = 56.0;
-    if (file.isImage) {
-      if (!file.isEncrypted &&
-          (ref.watch(vaultSettingsProvider).value?.hideUnencryptedThumbnails ??
-              false)) {
+    if (file.isImage || file.isVideo) {
+      final hidden = file.isEncrypted
+          ? (ref.watch(vaultSettingsProvider).value?.hideEncryptedThumbnails ??
+              false)
+          : (ref
+                  .watch(vaultSettingsProvider)
+                  .value
+                  ?.hideUnencryptedThumbnails ??
+              false);
+      if (hidden && !file.isEncrypted) {
         return _buildFallbackPreview(context);
       }
-      if (file.isEncrypted) {
+      if (file.isEncrypted || file.isVideo) {
         return ClipRRect(
           borderRadius: BorderRadius.circular(12),
           child: SizedBox(
             width: size,
             height: size,
-            child: EncryptedThumbnail(file: file),
+            child: VaultThumbnail(file: file),
           ),
         );
       }
