@@ -1056,20 +1056,8 @@ class _ChangeCoverSheetState extends ConsumerState<_ChangeCoverSheet> {
                               filterQuality: FilterQuality.low,
                               errorBuilder: (_, __, ___) => _buildPlaceholder(),
                             ))
-                  : (file.isVideo && file.isEncrypted
-                      ? Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            EncryptedThumbnail(file: file),
-                            Container(
-                              color: Colors.black26,
-                              child: const Center(
-                                child: Icon(Icons.play_circle_outline,
-                                    size: 32, color: Colors.white70),
-                              ),
-                            ),
-                          ],
-                        )
+                  : (file.isVideo
+                      ? VaultThumbnail(file: file)
                       : _buildVideoPlaceholder()),
             ),
           ),

@@ -581,31 +581,7 @@ class _TagsScreenState extends ConsumerState<TagsScreen> {
     }
 
     if (file.isVideo) {
-      if (file.isEncrypted) {
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            EncryptedThumbnail(file: file),
-            Container(
-              color: Colors.black26,
-              child: const Center(
-                child: Icon(Icons.play_circle_outline,
-                    size: 48, color: Colors.white70),
-              ),
-            ),
-          ],
-        );
-      }
-      return Container(
-        color: Colors.black87,
-        child: const Center(
-          child: Icon(
-            Icons.play_circle_outline,
-            size: 48,
-            color: Colors.white70,
-          ),
-        ),
-      );
+      return VaultThumbnail(file: file);
     }
 
     return _buildPlaceholder(file);
