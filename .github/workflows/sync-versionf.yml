@@ -53,6 +53,12 @@ jobs:
             echo "versionF already contains main."
             exit 0
           fi
+          main_tree=$(gh api "repos/$repo/commits/main" --jq '.commit.tree.sha')
+          versionf_tree=$(gh api "repos/$repo/commits/versionF" --jq '.commit.tree.sha')
+          if [ "$main_tree" = "$versionf_tree" ]; then
+            echo "versionF already matches main's tree; skipping tree-neutral sync."
+            exit 0
+          fi
           echo "versionF is $behind commit(s) behind main; merging."
           gh api "repos/$repo/merges" -X POST \
             -f base=versionF \
