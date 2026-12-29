@@ -6,9 +6,8 @@ import '../screens/changelog_screen.dart';
 
 /// Modal bottom sheet that highlights what changed in the current build.
 ///
-/// Shown automatically the first time a user opens the app after an
-/// update (see [WhatsNewService.shouldShow]) and reopened on demand from
-/// vault settings.
+/// Shown automatically once when an app version update is applied (see
+/// [WhatsNewService.shouldShow]) and reopened on demand from vault settings.
 class WhatsNewBottomSheet extends StatelessWidget {
   final String version;
   final List<WhatsNewSection> sections;

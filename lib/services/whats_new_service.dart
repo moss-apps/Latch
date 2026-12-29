@@ -32,8 +32,8 @@ class WhatsNewSection {
   });
 }
 
-/// Tracks app version transitions and serves the highlights shown to the
-/// user the first time they open a freshly-updated build.
+/// Tracks app version transitions and serves the highlights shown once
+/// when an update to a newer app version is applied.
 ///
 /// Highlights are sourced from the bundled `whats_new.json` (mirrored from
 /// GitHub) and refreshed from the remote copy on launch. When the network is
@@ -43,6 +43,13 @@ class WhatsNewSection {
 class WhatsNewService {
   WhatsNewService._();
   static final WhatsNewService instance = WhatsNewService._();
+
+  @visibleForTesting
+  WhatsNewService.test({
+    String? currentVersion,
+    Map<String, List<WhatsNewSection>>? highlights,
+  })  : _currentVersion = currentVersion,
+        _assetHighlights = highlights;
 
   static const String _lastSeenVersionKey = 'whats_new_last_seen_version';
   static const String _cachedHighlightsKey = 'whats_new_cached_highlights';
@@ -260,7 +267,10 @@ class WhatsNewService {
   ///
   /// Returns `false` on a fresh install (no prior version recorded) so a
   /// first-time user is not greeted with update notes for a release they
-  /// have never used.
+  /// have never used. The sheet is only offered once per applied version
+  /// update: the version transition is recorded before highlights are read,
+  /// so later changes to remote highlights cannot make it reappear for an
+  /// already-seen version. Downgrades are not updates and return `false`.
   Future<bool> shouldShow() async {
     final prefs = await SharedPreferences.getInstance();
     final lastSeen = prefs.getString(_lastSeenVersionKey);
@@ -271,8 +281,20 @@ class WhatsNewService {
       return false;
     }
 
-    if (lastSeen == current) return false;
+    if (lastSeen == current || !_isNewerVersion(current, lastSeen)) {
+      return false;
+    }
+
+    await prefs.setString(_lastSeenVersionKey, current);
     return (await highlightsFor(current)).isNotEmpty;
+  }
+
+  static bool _isNewerVersion(String current, String previous) {
+    try {
+      return Version.parse(current) > Version.parse(previous);
+    } catch (_) {
+      return current != previous;
+    }
   }
 
   /// Persist the current version as "seen" so the sheet does not reappear
