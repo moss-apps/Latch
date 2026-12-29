@@ -544,6 +544,9 @@ class _FolderDetailScreenState extends ConsumerState<FolderDetailScreen> {
         errorBuilder: (_, __, ___) => _buildFilePlaceholder(file),
       );
     }
+    if (file.isVideo) {
+      return VaultThumbnail(file: file);
+    }
     return _buildFilePlaceholder(file);
   }
 
@@ -1578,6 +1581,9 @@ class _AddFilesToFolderSheetState
           );
         },
       );
+    }
+    if (file.isVideo) {
+      return VaultThumbnail(file: file);
     }
     return _buildPlaceholder(file);
   }

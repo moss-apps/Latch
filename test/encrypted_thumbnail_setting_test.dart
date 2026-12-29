@@ -148,6 +148,69 @@ void main() {
     expect(service.thumbnailCalls, greaterThan(files.length - 4));
   });
 
+  final video = VaultedFile(
+    id: 'clip',
+    originalName: 'clip.mp4',
+    vaultPath: '/tmp/clip.mp4',
+    type: VaultedFileType.video,
+    mimeType: 'video/mp4',
+    fileSize: 10,
+    dateAdded: DateTime.utc(2024),
+    isEncrypted: false,
+  );
+
+  testWidgets('hidden unencrypted video thumbnails do not extract frames',
+      (tester) async {
+    final service = _FakeVaultService();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          vaultServiceProvider.overrideWithValue(service),
+          vaultSettingsProvider.overrideWith(
+            (_) async => const VaultSettings(hideUnencryptedThumbnails: true),
+          ),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 100,
+              height: 100,
+              child: VaultThumbnail(file: video),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(service.thumbnailCalls, 0);
+  });
+
+  testWidgets('visible unencrypted videos request a generated thumbnail frame',
+      (tester) async {
+    final service = _FakeVaultService();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          vaultServiceProvider.overrideWithValue(service),
+          vaultSettingsProvider.overrideWith(
+            (_) async => const VaultSettings(),
+          ),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 100,
+              height: 100,
+              child: VaultThumbnail(file: video),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(service.thumbnailCalls, 1);
+  });
+
   test('hideEncryptedThumbnails survives settings JSON round-trip', () {
     final settings =
         const VaultSettings().copyWith(hideEncryptedThumbnails: true);

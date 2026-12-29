@@ -325,6 +325,9 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
         },
       );
     }
+    if (file.isVideo) {
+      return VaultThumbnail(file: file);
+    }
     return _buildPlaceholder(file);
   }
 
@@ -1209,31 +1212,7 @@ class _AddFilesToAlbumSheetState extends ConsumerState<_AddFilesToAlbumSheet> {
     }
 
     if (file.isVideo) {
-      if (file.isEncrypted) {
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            EncryptedThumbnail(file: file),
-            Container(
-              color: Colors.black26,
-              child: const Center(
-                child: Icon(Icons.play_circle_outline,
-                    size: 32, color: Colors.white70),
-              ),
-            ),
-          ],
-        );
-      }
-      return Container(
-        color: Colors.black87,
-        child: const Center(
-          child: Icon(
-            Icons.play_circle_outline,
-            size: 32,
-            color: Colors.white70,
-          ),
-        ),
-      );
+      return VaultThumbnail(file: file);
     }
 
     return _buildPlaceholder(file);

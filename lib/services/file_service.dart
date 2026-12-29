@@ -542,9 +542,12 @@ class FileService {
 
       String? thumbPath;
       String? thumbIv;
-      if (shouldEncrypt &&
-          derivedKey != null &&
-          (type == VaultedFileType.image || type == VaultedFileType.video)) {
+      final isEncryptedThumb =
+          shouldEncrypt && derivedKey != null && type == VaultedFileType.image;
+      final isEncryptedVideoThumb =
+          shouldEncrypt && derivedKey != null && type == VaultedFileType.video;
+      final isPlainVideoThumb = !shouldEncrypt && type == VaultedFileType.video;
+      if (isEncryptedThumb || isEncryptedVideoThumb || isPlainVideoThumb) {
         String? reconstructedTemp;
         try {
           File? plainFile;
@@ -561,14 +564,22 @@ class FileService {
             final thumbBytes =
                 await _thumbnailService.generateThumbBytes(plainFile, type);
             if (thumbBytes != null) {
-              final stored = await _thumbnailService.encryptAndStoreThumbnail(
-                thumbBytes,
-                fileId: fileId,
-                derivedKey: derivedKey,
-                isDecoy: isDecoy,
-              );
-              thumbPath = stored?.path;
-              thumbIv = stored?.iv;
+              if (shouldEncrypt && derivedKey != null) {
+                final stored = await _thumbnailService.encryptAndStoreThumbnail(
+                  thumbBytes,
+                  fileId: fileId,
+                  derivedKey: derivedKey,
+                  isDecoy: isDecoy,
+                );
+                thumbPath = stored?.path;
+                thumbIv = stored?.iv;
+              } else {
+                thumbPath = await _thumbnailService.storePlainThumbnail(
+                  thumbBytes,
+                  fileId: fileId,
+                  isDecoy: isDecoy,
+                );
+              }
             }
           }
         } catch (e) {
@@ -1346,6 +1357,11 @@ class FileService {
 
         final idx = files.indexWhere((f) => f.id == file.id);
         if (idx >= 0) {
+          if (file.thumbnailPath != null) {
+            try {
+              await File(file.thumbnailPath!).delete();
+            } catch (_) {}
+          }
           files[idx] = file.copyWith(
             isEncrypted: true,
             encryptionIv: newIv,

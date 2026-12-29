@@ -19,7 +19,7 @@ class GalleryFileThumbnail extends ConsumerWidget {
       return _placeholder(context);
     }
     if (file.isImage) {
-      if (file.isEncrypted) return EncryptedThumbnail(file: file);
+      if (file.isEncrypted) return VaultThumbnail(file: file);
       return Image.file(File(file.vaultPath),
           fit: BoxFit.cover,
           cacheWidth: 300,
@@ -32,14 +32,7 @@ class GalleryFileThumbnail extends ConsumerWidget {
           errorBuilder: (context, error, stack) => _placeholder(context));
     }
     if (file.isVideo) {
-      return Stack(fit: StackFit.expand, children: [
-        if (file.isEncrypted) EncryptedThumbnail(file: file),
-        Container(
-            color: file.isEncrypted ? Colors.black26 : Colors.black87,
-            child: const Center(
-                child: Icon(Icons.play_circle_outline,
-                    size: 48, color: Colors.white70))),
-      ]);
+      return VaultThumbnail(file: file);
     }
     return _placeholder(context);
   }

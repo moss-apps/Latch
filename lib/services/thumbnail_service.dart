@@ -3,13 +3,13 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:video_compress/video_compress.dart';
 
 import '../models/vaulted_file.dart';
 import 'encryption_service.dart';
 import 'file_service.dart';
 import 'file_operation_gate.dart';
 import 'vault_store.dart';
+import 'video_thumbnail_generator.dart';
 
 class StoredThumb {
   final String path;
@@ -37,7 +37,9 @@ class ThumbnailService {
     if (!FileOperationGate.instance.canRead(file.id)) return null;
     final generation = _encryptionService.cacheGeneration;
     if (!_encryptionService.isCurrentSession(generation)) return null;
-    if (!file.isEncrypted) return null;
+    // Encrypted thumbnails cover images/videos; unencrypted media only needs
+    // generated frames for videos (unencrypted images render directly).
+    if (!file.isEncrypted && file.type != VaultedFileType.video) return null;
     final cached = _cache[file.id];
     if (cached != null) return cached;
     final inFlight = _inFlight[file.id];
@@ -78,17 +80,37 @@ class ThumbnailService {
 
   Future<Uint8List?> _loadOrRegenerateThumbnailLocked(VaultedFile file) async {
     if (!FileOperationGate.instance.canRead(file.id)) return null;
-    if (file.thumbnailPath != null && file.thumbnailIv != null) {
-      final thumbFile = File(file.thumbnailPath!);
+    final thumbPath = file.thumbnailPath;
+    final canLoadStored =
+        thumbPath != null && (!file.isEncrypted || file.thumbnailIv != null);
+    if (canLoadStored) {
+      final thumbFile = File(thumbPath);
       if (await thumbFile.exists()) {
-        final derivedKey = await fileService.deriveKeyForFile(file);
-        final res = await _encryptionService.decryptStreamedFileToMemoryGcm(
-          file.thumbnailPath!,
-          file.thumbnailIv!,
-          isDecoy: file.isDecoy,
-          derivedKey: derivedKey,
-        );
-        if (res.success && res.data != null) return res.data;
+        Uint8List? bytes;
+        if (file.isEncrypted) {
+          final derivedKey = await fileService.deriveKeyForFile(file);
+          final res = await _encryptionService.decryptStreamedFileToMemoryGcm(
+            thumbPath,
+            file.thumbnailIv!,
+            isDecoy: file.isDecoy,
+            derivedKey: derivedKey,
+          );
+          if (res.success) bytes = res.data;
+        } else {
+          try {
+            bytes = await thumbFile.readAsBytes();
+          } catch (_) {}
+        }
+        if (bytes != null && bytes.isNotEmpty) {
+          // Older video thumbnails were extracted at position -1 and came out
+          // black. Treat those as missing so they regenerate automatically.
+          final isBadVideoFrame = file.type == VaultedFileType.video &&
+              isMostlyBlackVideoFrame(bytes);
+          if (!isBadVideoFrame) return bytes;
+          debugPrint(
+              '[Vault] black stored video thumbnail detected; regenerating ${file.id}');
+          bytes.fillRange(0, bytes.length, 0);
+        }
       }
     }
     return _regenerateThumbnail(file);
@@ -112,33 +134,55 @@ class ThumbnailService {
     final plaintext =
         await fileService.getVaultedFile(file.id, isDecoy: file.isDecoy);
     if (plaintext == null) return null;
+    // For unencrypted files getVaultedFile returns the vault payload itself.
+    // Never delete that original; only encrypted temp plaintexts are ours.
+    final deletePlaintext =
+        file.isEncrypted && plaintext.path != file.vaultPath;
     try {
       final thumbBytes = await generateThumbBytes(plaintext, file.type);
       if (thumbBytes == null) return null;
       if (!FileOperationGate.instance.canRead(file.id)) return null;
-      final derivedKey = await fileService.deriveKeyForFile(file);
-      if (!FileOperationGate.instance.canRead(file.id)) return null;
-      if (derivedKey != null) {
-        final stored = await encryptAndStoreThumbnail(
+      if (file.isEncrypted) {
+        final derivedKey = await fileService.deriveKeyForFile(file);
+        if (!FileOperationGate.instance.canRead(file.id)) return null;
+        if (derivedKey != null) {
+          final stored = await encryptAndStoreThumbnail(
+            thumbBytes,
+            fileId: file.id,
+            derivedKey: derivedKey,
+            isDecoy: file.isDecoy,
+          );
+          if (stored != null) {
+            await _persistThumbnailRecord(
+              file.id,
+              stored.path,
+              stored.iv,
+              isDecoy: file.isDecoy,
+            );
+          }
+        }
+      } else {
+        final storedPath = await storePlainThumbnail(
           thumbBytes,
           fileId: file.id,
-          derivedKey: derivedKey,
           isDecoy: file.isDecoy,
         );
-        if (stored != null) {
+        if (storedPath != null) {
           await _persistThumbnailRecord(
             file.id,
-            stored.path,
-            stored.iv,
+            storedPath,
+            null,
             isDecoy: file.isDecoy,
           );
         }
       }
       return thumbBytes;
     } finally {
-      try {
-        if (await plaintext.exists()) await plaintext.delete();
-      } catch (_) {}
+      if (deletePlaintext) {
+        try {
+          if (await plaintext.exists()) await plaintext.delete();
+        } catch (_) {}
+      }
     }
   }
 
@@ -146,8 +190,10 @@ class ThumbnailService {
       File plaintext, VaultedFileType type) async {
     try {
       if (type == VaultedFileType.video) {
-        return await VideoCompress.getByteThumbnail(plaintext.path,
-            quality: 70);
+        return await pickVideoThumbnailFrame(
+          path: plaintext.path,
+          quality: videoThumbnailQuality,
+        );
       }
       return await FlutterImageCompress.compressWithFile(
         plaintext.path,
@@ -161,6 +207,36 @@ class ThumbnailService {
     }
   }
 
+  /// Stores a plaintext frame thumbnail for an unencrypted video. The
+  /// unencrypted payload itself already lives in plaintext in the vault.
+  Future<String?> storePlainThumbnail(
+    Uint8List thumbBytes, {
+    required String fileId,
+    required bool isDecoy,
+  }) async {
+    try {
+      final dir = isDecoy
+          ? await _store.ensureDecoyDirectory()
+          : await _store.ensureVaultDirectory();
+      final thumbnailDir = Directory('${dir.path}/thumbnails');
+      await thumbnailDir.create(recursive: true);
+      final thumbPath = '${thumbnailDir.path}/$fileId.thumb.jpg';
+      final tempPath =
+          '${thumbnailDir.path}/$fileId.thumb.${DateTime.now().microsecondsSinceEpoch}.tmp';
+      await File(tempPath).writeAsBytes(thumbBytes, flush: true);
+      try {
+        await File(tempPath).rename(thumbPath);
+      } catch (_) {
+        await _store.deleteFileIfExists(thumbPath);
+        await File(tempPath).rename(thumbPath);
+      }
+      return thumbPath;
+    } catch (e) {
+      debugPrint('[Vault] plain thumbnail store failed: $e');
+      return null;
+    }
+  }
+
   Future<StoredThumb?> encryptAndStoreThumbnail(
     Uint8List thumbBytes, {
     required String fileId,
@@ -170,6 +246,7 @@ class ThumbnailService {
     final dir = isDecoy
         ? await _store.ensureDecoyDirectory()
         : await _store.ensureVaultDirectory();
+    await Directory('${dir.path}/thumbnails').create(recursive: true);
     final thumbPath = '${dir.path}/thumbnails/$fileId.thumb.enc';
     final tempDir = await getTemporaryDirectory();
     final tempPath =
@@ -196,7 +273,7 @@ class ThumbnailService {
   Future<void> _persistThumbnailRecord(
     String fileId,
     String path,
-    String iv, {
+    String? iv, {
     required bool isDecoy,
   }) async {
     final files = await _store.loadFileIndex(isDecoy: isDecoy);
